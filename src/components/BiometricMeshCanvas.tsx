@@ -18,9 +18,7 @@ interface BiometricMeshCanvasProps {
   ear?: number | null;
   headTilt?: number;
   videoRef?: React.RefObject<HTMLVideoElement | null>;
-  showCallouts?: boolean;
   fullFaceValidation?: FullFaceValidation | null;
-  activeScanZone?: string;
 }
 
 /**
@@ -40,15 +38,19 @@ export const BiometricMeshCanvas: React.FC<BiometricMeshCanvasProps> = ({
   ear,
   headTilt = 0,
   videoRef,
-  showCallouts = true,
   fullFaceValidation,
-  activeScanZone,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const tickRef = useRef<number>(0);
   const faceDetectedTimestampRef = useRef<number>(0);
   const lastHadFaceRef = useRef<boolean>(false);
+
+  // Latest props in a ref, so the draw loop below runs ONCE and reads fresh
+  // values every frame — previously the effect restarted on every detection
+  // frame (~12x/second), cancelling and recreating the rAF loop each time.
+  const propsRef = useRef({ landmarks, box, status, isLivenessActive, blinkFlash, leftEar, rightEar, ear, headTilt, videoRef, fullFaceValidation });
+  propsRef.current = { landmarks, box, status, isLivenessActive, blinkFlash, leftEar, rightEar, ear, headTilt, videoRef, fullFaceValidation };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -60,6 +62,7 @@ export const BiometricMeshCanvas: React.FC<BiometricMeshCanvasProps> = ({
 
     const render = () => {
       if (!isSubscribed) return;
+      const { landmarks, box, status, isLivenessActive, blinkFlash, leftEar, rightEar, ear, headTilt = 0, videoRef, fullFaceValidation } = propsRef.current;
       tickRef.current += 1;
       const tick = tickRef.current;
 
@@ -499,21 +502,7 @@ export const BiometricMeshCanvas: React.FC<BiometricMeshCanvasProps> = ({
         cancelAnimationFrame(animFrameRef.current);
       }
     };
-  }, [
-    landmarks,
-    box,
-    status,
-    isLivenessActive,
-    blinkFlash,
-    leftEar,
-    rightEar,
-    ear,
-    headTilt,
-    videoRef,
-    showCallouts,
-    fullFaceValidation,
-    activeScanZone,
-  ]);
+  }, []);
 
   return (
     <canvas

@@ -16,21 +16,37 @@ export const VectorMatrixVisualizer: React.FC<VectorMatrixVisualizerProps> = ({
   embedding,
   targetEmbedding,
   score,
-  threshold = 0.6,
+  threshold = 0.82,
   voterName,
   isOpen,
   onClose,
 }) => {
   const { isLight } = useTheme();
+
+  // The header button promises [ESC] — actually honour it.
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
-  // Use provided embedding or generate an illustrative 128-d sample if null
-  const vector =
-    embedding && embedding.length === 128
-      ? embedding
-      : Array.from({ length: 128 }, (_, i) => Math.sin(i * 0.35) * 0.2 + (Math.random() * 0.1 - 0.05));
+  // Use the provided embedding; if none was loaded, show a clearly labelled
+  // illustrative sample — never present generated numbers as a real voter.
+  const hasRealVector = !!embedding && embedding.length === 128;
+  const vector = hasRealVector
+    ? (embedding as number[])
+    : Array.from({ length: 128 }, (_, i) => Math.sin(i * 0.35) * 0.2 + (Math.random() * 0.1 - 0.05));
 
-  const isMatch = score !== null && score !== undefined && score < threshold;
+  // FaceVote matches by COSINE SIMILARITY: a live score only exists right
+  // after a real comparison. With no score this is a template inspection,
+  // not a verdict — say so instead of printing a fake "NO MATCH".
+  const hasScore = score !== null && score !== undefined;
+  const isMatch = hasScore && (score as number) >= threshold;
 
   return (
     <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md z-50 flex items-center justify-center p-4 font-mono">
@@ -64,13 +80,13 @@ export const VectorMatrixVisualizer: React.FC<VectorMatrixVisualizerProps> = ({
               <h3 className={`text-lg font-black tracking-wider uppercase font-display ${
                 isLight ? 'text-slate-900' : 'text-white'
               }`}>
-                128-DIMENSIONAL EUCLIDEAN MANIFOLD
+                128-DIMENSIONAL FACE EMBEDDING
               </h3>
             </div>
           </div>
           <button
             onClick={onClose}
-            className={`px-3.5 py-1.5 rounded-lg border text-xs font-bold transition cursor-pointer ${
+            className={`px-4 min-h-[44px] rounded-lg border text-xs font-bold transition cursor-pointer ${
               isLight
                 ? 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300 shadow-sm'
                 : 'bg-slate-800 hover:bg-slate-700 text-cyan-300 border-slate-700'
@@ -90,7 +106,7 @@ export const VectorMatrixVisualizer: React.FC<VectorMatrixVisualizerProps> = ({
             <span className={`text-[10px] uppercase tracking-wider block ${
               isLight ? 'text-slate-500 font-bold' : 'text-slate-400'
             }`}>
-              EUCLIDEAN DISTANCE (d)
+              COSINE SIMILARITY (S)
             </span>
             <div className={`text-xl font-black mt-0.5 ${
               isLight ? 'text-cyan-800' : 'text-cyan-300'
@@ -98,7 +114,7 @@ export const VectorMatrixVisualizer: React.FC<VectorMatrixVisualizerProps> = ({
               {score !== null && score !== undefined ? score.toFixed(4) : '—'}
             </div>
             <span className={`text-[9px] ${isLight ? 'text-slate-500' : 'text-slate-500'}`}>
-              Threshold: &le; {threshold.toFixed(2)}
+              Match at &ge; {threshold.toFixed(2)}
             </span>
           </div>
 
@@ -111,7 +127,14 @@ export const VectorMatrixVisualizer: React.FC<VectorMatrixVisualizerProps> = ({
               DECISION BOUNDARY
             </span>
             <div className="flex items-center space-x-2 mt-0.5">
-              {isMatch ? (
+              {!hasScore ? (
+                <>
+                  <Hash className="w-5 h-5 text-slate-500" />
+                  <span className="text-base font-black text-slate-500 uppercase">
+                    TEMPLATE INSPECTION
+                  </span>
+                </>
+              ) : isMatch ? (
                 <>
                   <CheckCircle2 className="w-5 h-5 text-emerald-600" />
                   <span className="text-base font-black text-emerald-600 uppercase">
@@ -159,7 +182,7 @@ export const VectorMatrixVisualizer: React.FC<VectorMatrixVisualizerProps> = ({
               <span className={`font-bold tracking-wider uppercase ${
                 isLight ? 'text-slate-900' : 'text-white'
               }`}>
-                ACTIVE WEIGHT MATRIX (16 COLUMNS &times; 8 ROWS)
+                {hasRealVector ? 'ENROLLED FACE TEMPLATE (16 COLUMNS × 8 ROWS)' : 'ILLUSTRATIVE SAMPLE VECTOR — NO VOTER TEMPLATE LOADED'}
               </span>
             </span>
             <span className={`text-[10px] ${
@@ -222,13 +245,13 @@ export const VectorMatrixVisualizer: React.FC<VectorMatrixVisualizerProps> = ({
               isLight ? 'text-cyan-800' : 'text-cyan-300'
             }`}>
               <Hash className="w-4 h-4" />
-              <span>HOW BIOMETRIC MATCHING WORKS (L2 EUCLIDEAN METRIC):</span>
+              <span>HOW BIOMETRIC MATCHING WORKS (COSINE SIMILARITY):</span>
             </div>
             <p className={`text-[11px] leading-relaxed ${
               isLight ? 'text-slate-600' : 'text-slate-400'
             }`}>
               The camera feed is processed through a deep convolutional neural network yielding a
-              point on a 128-dimensional unit hypersphere. The distance between the query vector
+              point on a 128-dimensional unit hypersphere. The similarity between the live query vector
               <span className={`font-bold ${isLight ? 'text-cyan-800' : 'text-cyan-300'}`}> Q </span>
               and stored voter template
               <span className={`font-bold ${isLight ? 'text-indigo-800' : 'text-indigo-300'}`}> T </span>
@@ -237,11 +260,12 @@ export const VectorMatrixVisualizer: React.FC<VectorMatrixVisualizerProps> = ({
             <div className={`p-2.5 rounded border text-center font-mono text-[11px] shadow-inner ${
               isLight ? 'bg-white border-cyan-400 text-cyan-900' : 'bg-slate-950 border-cyan-900/80 text-cyan-200'
             }`}>
-              d(Q, T) = &radic; [ &Sigma; (Q<sub>i</sub> - T<sub>i</sub>)<sup>2</sup> ] &le; {threshold.toFixed(2)} &rArr; {isMatch ? 'IDENTITY VERIFIED' : 'NO MATCH'}
+              S(Q, T) = (Q &middot; T) / (|Q| &times; |T|) &ge; {threshold.toFixed(2)} &rArr; {hasScore ? (isMatch ? 'IDENTITY VERIFIED' : 'NO MATCH') : 'SHOWN AFTER A LIVE FACE CHECK'}
             </div>
             <p className={`text-[10px] ${isLight ? 'text-slate-500' : 'text-slate-500'}`}>
-              Zero raw photographic images are stored on disk. Only non-invertible floating-point
-              mathematical embeddings are indexed in the SQLite ledger.
+              The enrollment photo and this 128-D embedding are stored with the voter record —
+              on this device (IndexedDB) in Device Mode, or in the server database in Server
+              Mode. An embedding cannot be turned back into a photograph.
             </p>
           </div>
         </div>
@@ -251,11 +275,11 @@ export const VectorMatrixVisualizer: React.FC<VectorMatrixVisualizerProps> = ({
           isLight ? 'border-slate-200 bg-slate-50' : 'border-cyan-950 bg-slate-900/90'
         }`}>
           <span className={`text-[10px] ${isLight ? 'text-slate-500 font-bold' : 'text-slate-500'}`}>
-            EXPO BENCHMARK ENGINE &bull; JURY DEMONSTRATION MODE
+            FACEVOTE BIOMETRIC INSPECTOR
           </span>
           <button
             onClick={onClose}
-            className="px-5 py-2 rounded-xl bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white font-black text-xs cursor-pointer shadow-md"
+            className="px-5 min-h-[44px] rounded-xl bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white font-black text-xs cursor-pointer shadow-md"
           >
             DISMISS
           </button>

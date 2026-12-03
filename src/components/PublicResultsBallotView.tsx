@@ -308,12 +308,12 @@ export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = (
                   {/* Progress bar */}
                   <div className="w-full bg-slate-200 dark:bg-slate-800 h-2.5 rounded-full overflow-hidden">
                     <div
-                      className={`h-full rounded-full transition-all duration-700 ${
+                      className={`h-full rounded-full transition-[width] duration-1000 ease-out ${
                         isLeading
-                          ? 'bg-gradient-to-r from-emerald-500 to-teal-500'
+                          ? 'bg-gradient-to-r from-emerald-500 to-teal-400 shadow-[0_0_10px_rgba(16,185,129,0.45)]'
                           : 'bg-gradient-to-r from-blue-600 to-indigo-600'
                       }`}
-                      style={{ width: `${Math.max(cand.percentage, 3)}%` }}
+                      style={{ width: `${cand.votes > 0 ? Math.max(cand.percentage, 3) : 0}%` }}
                     />
                   </div>
                 </div>

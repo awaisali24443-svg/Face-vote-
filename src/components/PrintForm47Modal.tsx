@@ -1,5 +1,5 @@
 import React from 'react';
-import { Printer, X, FileText, CheckCircle2, ShieldCheck, Download } from 'lucide-react';
+import { Printer, X, FileText } from 'lucide-react';
 import { Candidate } from '../types';
 import { cyberSound } from '../services/soundEffects';
 import { renderSymbolIcon } from '../services/electoralSymbols';
@@ -38,10 +38,13 @@ export const PrintForm47Modal: React.FC<Form47Props> = ({
     year: 'numeric',
   });
 
+  // Only real recorded ballots are reported. This system does not track
+  // rejected ballots, so B is honestly 0 — never an invented percentage
+  // of the total (an earlier version fabricated 1.5%; removed).
   const validVotes = totalVotes;
-  const rejectedVotes = Math.round(totalVotes * 0.015);
+  const rejectedVotes = 0;
   const totalVotesPolled = validVotes + rejectedVotes;
-  const turnoutPercent = totalRegisteredVoters > 0 
+  const turnoutPercent = totalRegisteredVoters > 0
     ? ((totalVotesPolled / totalRegisteredVoters) * 100).toFixed(2)
     : '0.00';
 
@@ -61,14 +64,15 @@ export const PrintForm47Modal: React.FC<Form47Props> = ({
           <div className="flex items-center space-x-2">
             <button
               onClick={handlePrint}
-              className="px-4 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs flex items-center space-x-1.5 cursor-pointer transition shadow-lg"
+              className="px-4 min-h-[44px] bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs flex items-center space-x-1.5 cursor-pointer transition shadow-lg"
             >
               <Printer className="w-4 h-4" />
               <span>PRINT FORM-47 (پرنٹ فارم 47)</span>
             </button>
             <button
               onClick={onClose}
-              className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition cursor-pointer"
+              aria-label="Close"
+              className="w-11 h-11 flex items-center justify-center text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -104,11 +108,11 @@ export const PrintForm47Modal: React.FC<Form47Props> = ({
             </div>
             <div>
               <span className="text-[10px] text-slate-500 block uppercase font-bold">District / Province</span>
-              <span className="font-bold text-slate-900">{district}</span>
+              <span className="font-bold text-slate-900">{district || '—'}</span>
             </div>
             <div>
               <span className="text-[10px] text-slate-500 block uppercase font-bold">Total Polling Stations</span>
-              <span className="font-bold text-slate-900">{pollingStationsCount}</span>
+              <span className="font-bold text-slate-900">{pollingStationsCount > 0 ? pollingStationsCount : '—'}</span>
             </div>
             <div>
               <span className="text-[10px] text-slate-500 block uppercase font-bold">Total Registered Voters</span>
@@ -188,6 +192,10 @@ export const PrintForm47Modal: React.FC<Form47Props> = ({
             </div>
           </div>
 
+          <p className="text-[10px] text-slate-500 -mt-5 mb-8">
+            Note: Rejected / invalid ballots are not tracked by this demonstration system, so (B) is reported as 0.
+          </p>
+
           {/* Official Seals & Signature Blocks */}
           <div className="grid grid-cols-3 gap-6 pt-6 border-t-2 border-slate-400 text-xs text-center">
             <div>
@@ -205,7 +213,7 @@ export const PrintForm47Modal: React.FC<Form47Props> = ({
 
             <div>
               <div className="h-14 border-b border-dashed border-slate-400 mb-1" />
-              <span className="font-bold text-slate-900 block">Returning Officer (NA-127)</span>
+              <span className="font-bold text-slate-900 block">Returning Officer{constituency ? ` (${constituency})` : ''}</span>
               <span className="text-[10px] text-slate-500">Signature & Verification Seal</span>
             </div>
           </div>
