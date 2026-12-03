@@ -21,10 +21,12 @@ import {
   localAdd,
   localClear,
   localDelete,
+  localFindByCnic,
   localGetAll,
   localMetaGet,
   localMetaSet,
   localPut,
+  localTransaction,
 } from './localDb';
 import { PORTRAIT_1, PORTRAIT_2, PORTRAIT_3, PORTRAIT_4, PORTRAIT_5, CANDIDATE_PHOTOS } from './candidatePhotos';
 
@@ -58,36 +60,30 @@ const DEFAULT_CANDIDATES = [
 ];
 
 // ---------- crypto helpers ----------
+// Fail closed: if WebCrypto is unavailable (non-secure context, old
+// WebView), PIN hashing, receipt hashing and token generation THROW
+// instead of falling back to a weak hand-rolled hash or
+// Date.now()+Math.random(). A weak fallback would silently mint
+// forgeable receipts and guessable ballot tokens. Callers surface the
+// throw as an honest 500 via handleLocalApi's catch — enrolment,
+// PIN verify and casting never silently proceed without real crypto.
 async function sha256Hex(text: string): Promise<string> {
-  try {
-    if (typeof crypto !== 'undefined' && crypto.subtle) {
-      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-      return Array.from(new Uint8Array(digest))
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('');
-    }
-  } catch {}
-  // Fallback for non-secure contexts (still deterministic, not a receipt-grade hash)
-  let h1 = 0xdeadbeef;
-  let h2 = 0x41c6ce57;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    throw new Error('SHA-256 unavailable: this device/browser does not provide WebCrypto (crypto.subtle). Refusing to use a weak hash fallback.');
   }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
 }
 
 function randomHex(bytes: number): string {
-  try {
-    const arr = new Uint8Array(bytes);
-    crypto.getRandomValues(arr);
-    return Array.from(arr).map((b) => b.toString(16).padStart(2, '0')).join('');
-  } catch {
-    return `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}${Math.random().toString(16).slice(2)}`;
+  if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
+    throw new Error('Secure random unavailable: this device/browser does not provide crypto.getRandomValues. Refusing to use Date.now()+Math.random() tokens.');
   }
+  const arr = new Uint8Array(bytes);
+  crypto.getRandomValues(arr);
+  return Array.from(arr).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 async function hashPin(pin: string, salt: string): Promise<string> {
@@ -188,6 +184,12 @@ export function ensureLocalSeeded(): Promise<void> {
       await localizeSeedCandidatePhotosOnce();
       await approveExistingPendingVotersOnce();
     })();
+    // A failed seed (e.g. crypto unavailable on first try) must not poison
+    // every later call forever: drop the rejected promise so the next
+    // call can retry instead of re-throwing the stale failure.
+    seedPromise.catch(() => {
+      seedPromise = null;
+    });
   }
   return seedPromise;
 }
@@ -239,19 +241,107 @@ async function getThreshold(): Promise<number> {
   return typeof t === 'number' ? t : DEFAULT_THRESHOLD;
 }
 
+// Strip PIN material from any config object before it leaves the device
+// in a response. The stored config never holds adminPin (it lives only
+// as pinSalt/pinHash in meta), but an imported backup used to be able to
+// smuggle one in — defence in depth at every public/config response.
+function publicConfig(config: any): any {
+  if (!config || typeof config !== 'object') return { ...DEFAULT_CONFIG };
+  const { adminPin: _adminPin, ...rest } = config;
+  return rest;
+}
+
+// Simple in-process promise-chain mutex. Serialises check-then-insert
+// enrolment (and cast) so two concurrent calls cannot both pass the
+// duplicate / has_voted check and then both write. This closes the race
+// for calls through this app on this device; it is not a substitute for
+// a DB-level unique constraint (see the by_cnic index note in localDb).
+function createMutex() {
+  let tail: Promise<void> = Promise.resolve();
+  return async function withLock<T>(fn: () => Promise<T>): Promise<T> {
+    const run = tail.then(fn);
+    tail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  };
+}
+const enrollMutex = createMutex();
+const castMutex = createMutex();
+
 // ---------- ballot tokens (single-use, voter-bound, 5 minutes) ----------
+// Tokens stay in-memory only. The map is capped and swept so a long
+// kiosk session cannot grow it without bound: expired tokens are purged
+// lazily on issue and by a periodic sweep, and at the cap the oldest
+// live token is evicted first (same ~1000 cap as the server).
 const ballotTokens = new Map<string, { voterId: number; expires: number }>();
+const MAX_BALLOT_TOKENS = 1000;
+const TOKEN_SWEEP_INTERVAL_MS = 60 * 1000;
+let lastTokenSweepMs = 0;
+
+function purgeExpiredBallotTokens(now: number = Date.now()): void {
+  for (const [token, entry] of ballotTokens) {
+    if (entry.expires <= now) ballotTokens.delete(token);
+  }
+}
+
+function sweepBallotTokensIfDue(now: number): void {
+  if (now - lastTokenSweepMs >= TOKEN_SWEEP_INTERVAL_MS) {
+    lastTokenSweepMs = now;
+    purgeExpiredBallotTokens(now);
+  }
+}
+
+// Best-effort periodic sweep for long-lived kiosk sessions. The timer is
+// unref'd in Node so it never keeps a test process alive; the lazy sweep
+// on issue is what correctness depends on.
+if (typeof setInterval !== 'undefined') {
+  const sweepTimer: any = setInterval(() => {
+    lastTokenSweepMs = Date.now();
+    purgeExpiredBallotTokens();
+  }, TOKEN_SWEEP_INTERVAL_MS);
+  if (sweepTimer && typeof sweepTimer.unref === 'function') sweepTimer.unref();
+}
 
 function issueBallotToken(voterId: number): string {
+  const now = Date.now();
+  sweepBallotTokensIfDue(now);
+  if (ballotTokens.size >= MAX_BALLOT_TOKENS) {
+    purgeExpiredBallotTokens(now);
+    if (ballotTokens.size >= MAX_BALLOT_TOKENS) {
+      // Still full: evict the oldest live token (Map preserves insertion
+      // order) rather than growing without bound or refusing check-in.
+      const oldest = ballotTokens.keys().next().value;
+      if (oldest !== undefined) ballotTokens.delete(oldest);
+    }
+  }
   const token = randomHex(32);
-  ballotTokens.set(token, { voterId, expires: Date.now() + 5 * 60 * 1000 });
+  ballotTokens.set(token, { voterId, expires: now + 5 * 60 * 1000 });
   return token;
 }
 
+// Consume only AFTER the caller has validated the voter and the choice
+// (see cast()). A token is deleted only when it is valid for this voter
+// and unexpired; an invalid/expired token, or a cast rejected for any
+// other reason, leaves the token untouched so a legitimate retry with
+// the same token is still possible.
 function consumeBallotToken(token: string, voterId: number): boolean {
   const entry = ballotTokens.get(token);
   if (!entry) return false;
-  ballotTokens.delete(token); // single-use, even on failure
+  if (entry.voterId !== voterId) return false;
+  if (Date.now() > entry.expires) return false;
+  ballotTokens.delete(token); // single-use
+  return true;
+}
+
+// Non-consuming validity check (see server/api.ts peekBallotToken):
+// lets cast return 401 for a missing/unknown/expired/wrong-voter token
+// BEFORE validation, so validation failures keep their own status while
+// a still-valid token survives them for a retry.
+function peekBallotToken(token: string, voterId: number): boolean {
+  const entry = ballotTokens.get(token);
+  if (!entry) return false;
   if (entry.voterId !== voterId) return false;
   if (Date.now() > entry.expires) return false;
   return true;
@@ -281,7 +371,8 @@ export async function handleLocalApi(
   pathname: string,
   method: string,
   body: any,
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  query: Record<string, string> = {}
 ): Promise<LocalApiResult> {
   await ensureLocalSeeded();
   const path = pathname.replace(/^\/api/, '') || '/';
@@ -299,7 +390,7 @@ export async function handleLocalApi(
       const voters = await getVoters();
       return ok({
         threshold: await getThreshold(),
-        ...config,
+        ...publicConfig(config),
         registered_voters: voters.length,
         approved_voters: voters.filter((v) => v.approval_status === 'approved').length,
       });
@@ -359,7 +450,7 @@ export async function handleLocalApi(
         await localMetaSet('pinHash', await hashPin(b.adminPin.trim(), salt));
       }
       await localMetaSet('config', config);
-      return ok({ success: true, config });
+      return ok({ success: true, config: publicConfig(config) });
     }
 
     // ---- candidates admin ----
@@ -405,16 +496,32 @@ export async function handleLocalApi(
 
     // ---- voter registry ----
     if (method === 'GET' && (path === '/voters' || path === '/admin/voters')) {
-      const voters = await getVoters();
-      return ok({ voters });
+      // Embeddings are biometric data: never leak them in a list response
+      // (they stay in the store for matching and in backup export only).
+      let voters = await getVoters();
+      const status = query.status;
+      if (status && status !== 'all') {
+        voters = voters.filter((v) => v.approval_status === status);
+      }
+      return ok({ voters: voters.map((v) => publicVoter(v)) });
     }
     if (method === 'POST' && path === '/voters/enroll') {
-      return await enroll(body || {});
+      return await enrollMutex(() => enroll(body || {}));
     }
     const voterDelete = path.match(/^\/(?:admin\/)?voters\/(\d+)$/);
     if (method === 'DELETE' && voterDelete) {
-      await localDelete('voters', Number(voterDelete[1]));
-      return ok({ success: true, deletedId: Number(voterDelete[1]) });
+      const id = Number(voterDelete[1]);
+      const voters = await getVoters();
+      const voter = voters.find((v) => v.id === id);
+      if (!voter) return fail(400, `Voter with ID #${id} not found in registry`);
+      if (voter.has_voted) {
+        return fail(
+          400,
+          `Cannot delete voter #${id} ("${voter.name}"): this voter has already voted. Deleting them would orphan their ballot and break the turnout count.`
+        );
+      }
+      await localDelete('voters', id);
+      return ok({ success: true, deletedId: id });
     }
     const approveMatch = path.match(/^\/admin\/voters\/(\d+)\/approve$/);
     if (method === 'POST' && approveMatch) {
@@ -449,7 +556,9 @@ export async function handleLocalApi(
 
     // ---- cast ballot ----
     if (method === 'POST' && (path === '/ballots/vote' || path === '/ballots/cast')) {
-      return await cast(body || {});
+      // Serialised: two concurrent casts for the same voter must not both
+      // pass the has_voted check and both write a ballot.
+      return await castMutex(() => cast(body || {}));
     }
 
     // ---- admin stats ----
@@ -460,6 +569,9 @@ export async function handleLocalApi(
     // ---- admin reset ----
     if (method === 'POST' && path === '/admin/reset') {
       const clearAll = body?.clearAll === true;
+      // A reset invalidates every outstanding ballot token: tokens issued
+      // before the reset must not be usable to vote in the fresh election.
+      ballotTokens.clear();
       await localClear('ballots');
       if (clearAll) {
         await localClear('voters');
@@ -483,7 +595,10 @@ export async function handleLocalApi(
         success: true,
         backup: {
           exportedAt: new Date().toISOString(),
-          config: await getConfig(),
+          // Voter embeddings stay in backup export (needed to restore
+          // matching), but PIN material never does: the export carries
+          // no adminPin / pinHash / pinSalt.
+          config: publicConfig(await getConfig()),
           threshold: await getThreshold(),
           candidates: await getCandidatesSorted(),
           voters: await getVoters(),
@@ -493,17 +608,29 @@ export async function handleLocalApi(
     }
     if (method === 'POST' && path === '/admin/import') {
       const backup = body?.backup;
-      if (!backup || !Array.isArray(backup.voters) || !Array.isArray(backup.candidates)) {
-        return fail(400, 'Invalid backup file');
+      let validated: ValidatedBackup;
+      try {
+        validated = validateBackup(backup);
+      } catch (err: any) {
+        // Validation failed: abort WITHOUT clearing any existing data.
+        return fail(400, err?.message || 'Invalid backup file');
       }
+      // Validation passed for the WHOLE backup, so only now clear + restore.
       await localClear('voters');
       await localClear('candidates');
       await localClear('ballots');
-      for (const c of backup.candidates) await localPut('candidates', c);
-      for (const v of backup.voters) await localPut('voters', v);
-      for (const b of backup.ballots || []) await localPut('ballots', b);
-      if (backup.config) await localMetaSet('config', backup.config);
-      if (typeof backup.threshold === 'number') await localMetaSet('threshold', backup.threshold);
+      for (const c of validated.candidates) await localPut('candidates', c);
+      for (const v of validated.voters) await localPut('voters', v);
+      for (const b of validated.ballots) await localPut('ballots', b);
+      // PIN material is deliberately NOT part of backup export/import:
+      // no PIN (or PIN hash/salt) is ever read from a backup, and the
+      // device keeps its existing PIN. An adminPin smuggled into the
+      // imported config is stripped by validateBackup and never stored.
+      if (Object.keys(validated.config).length > 0) {
+        const current = await getConfig();
+        await localMetaSet('config', { ...current, ...validated.config });
+      }
+      if (validated.threshold !== undefined) await localMetaSet('threshold', validated.threshold);
       return ok({ success: true, message: 'Backup restored on this device.' });
     }
 
@@ -513,11 +640,154 @@ export async function handleLocalApi(
   }
 }
 
+// ---------- backup validation (validate the WHOLE backup first) ----------
+// Runs entirely before any clear/restore: on any error the caller aborts
+// WITHOUT touching existing data. Null / non-object records are rejected
+// outright, never coerced into `{id: N}` empty records.
+interface ValidatedBackup {
+  voters: any[];
+  candidates: any[];
+  ballots: any[];
+  config: Record<string, any>;
+  threshold?: number;
+}
+
+const DUPLICATE_FACE_THRESHOLD = 0.94;
+
+function isRecord(value: any): value is Record<string, any> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function normaliseCnic(value: any): string {
+  return typeof value === 'string' ? value.replace(/\D/g, '') : '';
+}
+
+function validateBackup(backup: any): ValidatedBackup {
+  if (!isRecord(backup)) throw new Error('Invalid backup file: backup must be an object');
+  if (!Array.isArray(backup.voters)) throw new Error('Invalid backup file: voters must be an array');
+  if (!Array.isArray(backup.candidates)) throw new Error('Invalid backup file: candidates must be an array');
+  if (backup.ballots !== undefined && !Array.isArray(backup.ballots)) {
+    throw new Error('Invalid backup file: ballots must be an array when present');
+  }
+  const ballots: any[] = backup.ballots || [];
+
+  // ---- voters: shape, duplicate ids, duplicate CNIC, duplicate face ----
+  const voterIds = new Set<number>();
+  const seenCnics = new Map<string, number>();
+  const faceVoters: { id: number; name: string; embedding: number[] }[] = [];
+  for (const v of backup.voters) {
+    if (!isRecord(v)) throw new Error('Invalid backup file: every voter must be an object');
+    if (typeof v.id !== 'number' || !Number.isInteger(v.id)) {
+      throw new Error('Invalid backup file: every voter must have a numeric id');
+    }
+    if (typeof v.name !== 'string' || v.name.trim().length === 0) {
+      throw new Error(`Invalid backup file: voter #${v.id} must have a name`);
+    }
+    if (voterIds.has(v.id)) throw new Error(`Invalid backup file: duplicate voter id ${v.id}`);
+    voterIds.add(v.id);
+    if (v.embedding !== undefined) {
+      if (
+        !Array.isArray(v.embedding) ||
+        (v.embedding.length > 0 &&
+          (v.embedding.length !== 128 || !v.embedding.every((n: any) => typeof n === 'number' && Number.isFinite(n))))
+      ) {
+        throw new Error(`Invalid backup file: voter #${v.id} has an invalid embedding`);
+      }
+      if (v.embedding.length === 128) faceVoters.push({ id: v.id, name: v.name, embedding: v.embedding });
+    }
+    const digits = normaliseCnic(v.cnic);
+    if (digits.length > 0) {
+      if (seenCnics.has(digits)) {
+        throw new Error(
+          `Invalid backup file: duplicate CNIC ${v.cnic} on voters #${seenCnics.get(digits)} and #${v.id}`
+        );
+      }
+      seenCnics.set(digits, v.id);
+    }
+  }
+  // Duplicate face within the backup: two voters whose embeddings are
+  // >=94% similar cannot both be distinct people.
+  for (let i = 0; i < faceVoters.length; i++) {
+    for (let j = i + 1; j < faceVoters.length; j++) {
+      if (cosineSimilarity(faceVoters[i].embedding, faceVoters[j].embedding) >= DUPLICATE_FACE_THRESHOLD) {
+        throw new Error(
+          `Invalid backup file: voters #${faceVoters[i].id} ("${faceVoters[i].name}") and #${faceVoters[j].id} ("${faceVoters[j].name}") have duplicate facial signatures`
+        );
+      }
+    }
+  }
+
+  // ---- candidates: shape + duplicate ids ----
+  const candidateIds = new Set<string>();
+  const candidateNames = new Set<string>();
+  for (const c of backup.candidates) {
+    if (!isRecord(c)) throw new Error('Invalid backup file: every candidate must be an object');
+    if (typeof c.id !== 'string' || c.id.length === 0) {
+      throw new Error('Invalid backup file: every candidate must have a string id');
+    }
+    if (typeof c.name !== 'string' || c.name.trim().length === 0) {
+      throw new Error(`Invalid backup file: candidate "${c.id}" must have a name`);
+    }
+    if (candidateIds.has(c.id)) throw new Error(`Invalid backup file: duplicate candidate id "${c.id}"`);
+    candidateIds.add(c.id);
+    candidateNames.add(c.name.trim().toLowerCase());
+  }
+
+  // ---- ballots: shape, duplicate ids, choice must be a candidate ----
+  // (Checked against the candidates in THIS backup, since the import
+  // replaces the candidate list. A ballot for a name on no ballot paper
+  // is an orphan and the import is rejected rather than restored.)
+  const ballotIds = new Set<number>();
+  for (const b of ballots) {
+    if (!isRecord(b)) throw new Error('Invalid backup file: every ballot must be an object');
+    if (typeof b.choice !== 'string' || b.choice.trim().length === 0) {
+      throw new Error('Invalid backup file: every ballot must have a choice string');
+    }
+    if (!candidateNames.has(b.choice.trim().toLowerCase())) {
+      throw new Error(`Invalid backup file: ballot choice "${b.choice}" is not a candidate in this backup`);
+    }
+    if (b.id !== undefined) {
+      if (typeof b.id !== 'number' || !Number.isInteger(b.id)) {
+        throw new Error('Invalid backup file: ballot ids must be numeric');
+      }
+      if (ballotIds.has(b.id)) throw new Error(`Invalid backup file: duplicate ballot id ${b.id}`);
+      ballotIds.add(b.id);
+    }
+  }
+
+  // ---- threshold: 0.1–0.99 only (NaN and anything outside is rejected) ----
+  let threshold: number | undefined;
+  if (backup.threshold !== undefined) {
+    if (typeof backup.threshold !== 'number' || !Number.isFinite(backup.threshold) || backup.threshold < 0.1 || backup.threshold > 0.99) {
+      throw new Error('Invalid backup file: threshold must be a number between 0.1 and 0.99');
+    }
+    threshold = Number(backup.threshold.toFixed(2));
+  }
+
+  // ---- config: allowlist only. adminPin and every unknown key are
+  // stripped here and never reach storage, so GET /config can never
+  // spread an imported adminPin publicly. ----
+  const config: Record<string, any> = {};
+  if (backup.config !== undefined) {
+    if (!isRecord(backup.config)) throw new Error('Invalid backup file: config must be an object');
+    if (typeof backup.config.title === 'string') config.title = backup.config.title;
+    if (typeof backup.config.subtitle === 'string') config.subtitle = backup.config.subtitle;
+    if (typeof backup.config.isBallotLocked === 'boolean') config.isBallotLocked = backup.config.isBallotLocked;
+    if (typeof backup.config.autoApprove === 'boolean') config.autoApprove = backup.config.autoApprove;
+  }
+
+  return { voters: backup.voters, candidates: backup.candidates, ballots, config, threshold };
+}
+
 // ---------- enrollment (mirrors server duplicate rules) ----------
 async function enroll(b: any): Promise<LocalApiResult> {
   const { name, cnic, photo, embedding } = b;
   if (!name || typeof name !== 'string' || name.trim().length === 0) {
     return fail(400, 'Voter name is required');
+  }
+  // A locked ballot paper takes no new enrolments (same rule as the server).
+  if ((await getConfig()).isBallotLocked) {
+    return fail(403, 'Electoral ballot paper is locked — voter enrolment is disabled until an officer unlocks it');
   }
   if (
     embedding !== undefined &&
@@ -530,10 +800,16 @@ async function enroll(b: any): Promise<LocalApiResult> {
 
   const voters = await getVoters();
 
-  if (cnic && typeof cnic === 'string' && cnic.trim().length > 0) {
-    const existing = voters.find(
-      (v) => v.cnic && v.cnic.replace(/\D/g, '') === cnic.replace(/\D/g, '')
-    );
+  // CNIC is normalised to digits-only on enrolment (same as the server),
+  // so "35202-0000011-1", "35202 0000011 1" and "35202000000111" are the
+  // same CNIC. The duplicate check runs against the normalised value via
+  // the by_cnic index (localDb), and the stored value is normalised too.
+  const cnicDigits = normaliseCnic(cnic);
+  if (cnicDigits.length > 0) {
+    const existingByIndex = await localFindByCnic(cnicDigits);
+    const existing =
+      existingByIndex.find((v: any) => v && typeof v.id === 'number') ||
+      voters.find((v) => normaliseCnic(v.cnic) === cnicDigits);
     if (existing) {
       return fail(
         409,
@@ -576,7 +852,7 @@ async function enroll(b: any): Promise<LocalApiResult> {
   const now = new Date().toISOString();
   const voter: any = {
     name: name.trim(),
-    cnic: cnic ? String(cnic).trim() : undefined,
+    cnic: cnicDigits.length > 0 ? cnicDigits : undefined,
     father_name: b.father_name || undefined,
     gender: b.gender || undefined,
     dob: b.dob || undefined,
@@ -674,10 +950,22 @@ async function cast(b: any): Promise<LocalApiResult> {
   if (!voterId) return fail(400, 'voterId is required');
   if (!finalChoice) return fail(400, 'Valid candidate or ballot choice is required');
 
-  if (typeof ballotToken !== 'string' || !consumeBallotToken(ballotToken, Number(voterId))) {
+  // Token gate first (peek, no consume): a missing/unknown/expired/
+  // wrong-voter token is 401. Only then validate, so a validation
+  // failure keeps its own status AND leaves a valid token usable.
+  if (typeof ballotToken !== 'string' || !peekBallotToken(ballotToken, Number(voterId))) {
     return fail(401, 'A valid one-time ballot token from biometric check-in is required to cast a vote');
   }
 
+  // A locked ballot paper takes no votes (same rule as the server).
+  if ((await getConfig()).isBallotLocked) {
+    return fail(403, 'Electoral ballot paper is locked — voting is disabled until an officer unlocks it');
+  }
+
+  // Validate the voter and the choice. The one-time token is consumed
+  // only after all of these pass — previously it was burned before
+  // validation, so a typo'd choice or an already-voted voter destroyed
+  // a valid check-in token and the voter had to re-verify.
   const voters = await getVoters();
   const voter = voters.find((v) => v.id === Number(voterId));
   if (!voter) return fail(400, 'Voter not found in official registry');
@@ -692,11 +980,33 @@ async function cast(b: any): Promise<LocalApiResult> {
   const matched = candidates.find((c) => c.name.toLowerCase() === finalChoice.toLowerCase());
   if (!matched) return fail(400, 'Invalid ballot choice: not a candidate on the ballot paper');
 
+  if (typeof ballotToken !== 'string' || !consumeBallotToken(ballotToken, Number(voterId))) {
+    return fail(401, 'A valid one-time ballot token from biometric check-in is required to cast a vote');
+  }
+
+  // All async work (receipt hash) happens BEFORE the transaction opens:
+  // an IndexedDB transaction auto-commits if the task yields with no
+  // pending request, so no await may sit between the writes inside it.
+  // The ballot id is reserved up front (max existing id + 1; casts are
+  // serialised by the cast mutex, so two casts cannot reserve the same
+  // id) so the receipt hash — SHA-256 of `${ballotId}:${choice}:${castAt}`
+  // — can be computed before the transaction too.
   const castAt = new Date().toISOString();
-  const ballotId = await localAdd('ballots', { choice: matched.name, cast_at: castAt });
+  const existingBallots = await localGetAll<any>('ballots');
+  const ballotId = existingBallots.reduce(
+    (max, ballot) => Math.max(max, typeof ballot.id === 'number' ? ballot.id : 0),
+    0
+  ) + 1;
   const receiptHash = await sha256Hex(`${ballotId}:${matched.name}:${castAt}`);
-  await localPut('ballots', { id: ballotId, choice: matched.name, cast_at: castAt, receipt_hash: receiptHash });
-  await localPut('voters', { ...voter, has_voted: true });
+
+  // ONE transaction for all three writes: ballot insert (with its
+  // receipt hash) + voter has_voted update. Either both land or neither
+  // does — a crash between them can no longer leave a counted ballot
+  // for a voter still marked not-voted, or vice versa.
+  await localTransaction(['ballots', 'voters'], async (txStores) => {
+    await txStores.ballots.put({ id: ballotId, choice: matched.name, cast_at: castAt, receipt_hash: receiptHash });
+    await txStores.voters.put({ ...voter, has_voted: true });
+  });
 
   return ok({
     success: true,
@@ -741,7 +1051,7 @@ async function computeAdminStats(): Promise<any> {
       enrolled_at: v.enrolled_at,
       approved_at: v.approved_at || null,
     })),
-    config: await getConfig(),
+    config: publicConfig(await getConfig()),
     candidates: await getCandidatesSorted(),
     threshold: await getThreshold(),
   };
@@ -759,13 +1069,24 @@ async function computePublicResults(): Promise<any> {
     counts.set(choice, (counts.get(choice) || 0) + 1);
   }
 
-  let totalVotesCast = 0;
+  // Every ballot counts exactly once: totalVotesCast is the total number
+  // of ballots cast, not the sum of per-candidate matches. Ballots whose
+  // choice matches no candidate on the current ballot paper (orphans —
+  // e.g. a candidate deleted after the vote) are counted in the total
+  // and reported separately as unmatchedVotes instead of silently
+  // disappearing from the count.
+  const totalVotesCast = ballots.length;
+  const candidateNamesLower = new Set(candidates.map((c) => c.name.toLowerCase()));
+  let unmatchedVotes = 0;
+  for (const ballot of ballots) {
+    if (!candidateNamesLower.has(String(ballot.choice || '').trim().toLowerCase())) unmatchedVotes++;
+  }
+
   const raw = candidates.map((cand) => {
     let votes = 0;
     for (const [choice, count] of counts.entries()) {
       if (choice.toLowerCase() === cand.name.toLowerCase()) votes += count;
     }
-    totalVotesCast += votes;
     return { cand, votes };
   });
   const maxVotes = raw.reduce((m, r) => Math.max(m, r.votes), -1);
@@ -776,6 +1097,7 @@ async function computePublicResults(): Promise<any> {
     constituency: 'NA-127 (Lahore-XI)',
     pollingStation: 'Polling Station #42, Govt. Model High School',
     totalVotesCast,
+    unmatchedVotes,
     totalRegistered: voters.length,
     turnoutPercentage:
       voters.length > 0 ? Number(((totalVotesCast / voters.length) * 100).toFixed(1)) : 0,

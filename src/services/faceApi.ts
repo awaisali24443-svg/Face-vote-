@@ -45,6 +45,7 @@ export interface FastLandmarkResult {
 
 export interface DetectionResult {
   faceCount: number;
+  multipleFaces?: boolean;
   descriptor?: Float32Array;
   embedding?: number[];
   landmarks?: any;
@@ -116,6 +117,12 @@ export async function loadFaceApiModels(): Promise<boolean> {
       }
     }
   })();
+
+  // A failed load must not poison the cache: clear the rejected promise so
+  // a later call retries loading the models instead of re-throwing forever.
+  loadPromise.catch(() => {
+    loadPromise = null;
+  });
 
   return loadPromise;
 }
@@ -268,15 +275,28 @@ export function validateFullFaceInFrame(
   const chinVisible = inBounds && chin.y >= mouthCenter.y - 5;
   const jawlineVisible = inBounds && points[0].x >= 0 && points[16].x <= vw;
 
-  // Once face-api successfully extracts 68 landmarks inside viewport, the full face is present
-  const isValidFullFace = inBounds && eyesVisible && noseVisible && mouthVisible;
-  const score = isValidFullFace ? 100 : 60;
+  // Every zone must be present: a cropped forehead, chin, or jawline is a
+  // partial face, even when eyes/nose/mouth are all visible.
+  const zoneChecks: { label: string; ok: boolean }[] = [
+    { label: 'Forehead', ok: foreheadVisible },
+    { label: 'Eyes', ok: eyesVisible },
+    { label: 'Nose', ok: noseVisible },
+    { label: 'Mouth', ok: mouthVisible },
+    { label: 'Chin', ok: chinVisible },
+    { label: 'Jawline', ok: jawlineVisible },
+    { label: 'Face in frame', ok: inBounds },
+  ];
+  const missingZones = zoneChecks.filter((z) => !z.ok);
+  const isValidFullFace = missingZones.length === 0;
+  // Completeness reflects the zones actually present — a cropped face is
+  // never reported as 100%.
+  const completeness = Math.round(((zoneChecks.length - missingZones.length) / zoneChecks.length) * 100);
 
   return {
     isValidFullFace,
-    completeness: score,
+    completeness,
     statusMessage: isValidFullFace ? 'FULL_FACE_VERIFIED' : 'POSITION_FACE_IN_FRAME',
-    missingFeatures: isValidFullFace ? [] : ['Center full face inside camera frame'],
+    missingFeatures: isValidFullFace ? [] : missingZones.map((z) => `${z.label} not fully in frame`),
     zones: {
       forehead: foreheadVisible,
       eyes: eyesVisible,
@@ -469,7 +489,10 @@ async function refineDetectionWithCrop(
  */
 export async function extractFaceDescriptor(
   videoEl: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
-  requireStrictFullFace = false
+  // Strict by default: enrolment and check-in must never accept a partial
+  // face. EnrollmentView passes true explicitly; CheckInView relies on this
+  // default (its call site should pass true explicitly too).
+  requireStrictFullFace = true
 ): Promise<{ descriptor: Float32Array; embedding: number[]; box: any; fullFaceValidation?: FullFaceValidation } | null> {
   await loadFaceApiModels();
   const faceapi = window.faceapi;
@@ -523,11 +546,16 @@ export async function extractFaceDescriptor(
  * noisy (lighting, micro-movement, compression); the average sits much
  * closer to the person's true descriptor, which means fewer false rejects
  * for genuine voters and fewer false accepts for strangers.
+ *
+ * Requires at least 2 successful samples — a single sample is never passed
+ * off as an average — and renormalises the mean to unit length, since the
+ * matching thresholds assume unit descriptors.
  */
 export async function extractAveragedFaceDescriptor(
   videoEl: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
   samples = 3,
-  requireStrictFullFace = false,
+  // Strict by default: see extractFaceDescriptor.
+  requireStrictFullFace = true,
   gapMs = 160
 ): Promise<{ embedding: number[]; box: any; samplesUsed: number } | null> {
   const embeddings: number[][] = [];
@@ -544,14 +572,22 @@ export async function extractAveragedFaceDescriptor(
     }
   }
 
-  if (embeddings.length === 0) return null;
+  // Fewer than 2 successful samples is not an average: refuse rather than
+  // returning a single frame's descriptor labelled as averaged.
+  if (embeddings.length < 2) return null;
 
   const mean = new Array<number>(128).fill(0);
   for (const emb of embeddings) {
     for (let j = 0; j < 128; j++) mean[j] += emb[j] / embeddings.length;
   }
 
-  return { embedding: mean, box: lastBox, samplesUsed: embeddings.length };
+  // Renormalise the mean to unit length: the mean of unit vectors is shorter
+  // than unit length, and matching thresholds assume unit descriptors.
+  const norm = Math.hypot(...mean);
+  if (norm === 0) return null;
+  const normalized = mean.map((v) => v / norm);
+
+  return { embedding: normalized, box: lastBox, samplesUsed: embeddings.length };
 }
 
 /**
@@ -570,12 +606,15 @@ export async function detectFaces(videoEl: HTMLVideoElement): Promise<DetectionR
   const faceCount = detections.length;
 
   if (faceCount === 0) {
-    return { faceCount: 0 };
+    return { faceCount: 0, multipleFaces: false };
   }
 
   if (faceCount > 1) {
+    // Explicit multiple-faces signal: callers must not mistake this for a
+    // usable single-face result — no descriptor is returned.
     return {
       faceCount,
+      multipleFaces: true,
       box: {
         x: detections[0].detection.box.x,
         y: detections[0].detection.box.y,
@@ -592,6 +631,7 @@ export async function detectFaces(videoEl: HTMLVideoElement): Promise<DetectionR
 
   return {
     faceCount: 1,
+    multipleFaces: false,
     descriptor,
     embedding,
     landmarks: primary.landmarks,

@@ -85,29 +85,52 @@ export function installLocalApiInterceptor(): void {
 
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     if (getAppMode() === 'device') {
+      let url: URL | null = null;
       try {
         const rawUrl =
-          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-        const url = new URL(rawUrl, window.location.origin);
-        if (url.pathname.startsWith('/api/')) {
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url;
+        url = new URL(rawUrl, window.location.origin);
+      } catch {
+        url = null;
+      }
+      if (url && url.pathname.startsWith('/api/')) {
+        // Local handler failure is a local 500, NEVER a silent fall back
+        // to a real network fetch: falling back used to send device-mode
+        // requests (including the officer PIN header) to a server that
+        // may not exist, and to hide the real error.
+        try {
+          const isRequest =
+            typeof Request !== 'undefined' && typeof input === 'object' && input instanceof Request;
           const method = (
             init?.method ||
-            (typeof input === 'object' && 'method' in input ? (input as Request).method : 'GET') ||
+            (isRequest ? (input as Request).method : 'GET') ||
             'GET'
           ).toUpperCase();
 
+          // Body: from init.body, or from the Request object itself
+          // (cloned so the original stays readable).
           let body: any = undefined;
-          const rawBody = init?.body;
+          let rawBody: unknown = init?.body;
+          if (rawBody === undefined && isRequest) {
+            try {
+              rawBody = await (input as Request).clone().text();
+            } catch {
+              rawBody = undefined;
+            }
+          }
           if (typeof rawBody === 'string' && rawBody.length > 0) {
             try {
               body = JSON.parse(rawBody);
             } catch {
               body = undefined;
             }
+          } else if (rawBody !== undefined && rawBody !== null && typeof rawBody === 'object') {
+            body = rawBody;
           }
 
+          // Headers: from init.headers, or from the Request object.
           const headers: Record<string, string> = {};
-          const rawHeaders = init?.headers;
+          const rawHeaders: unknown = init?.headers ?? (isRequest ? (input as Request).headers : undefined);
           if (rawHeaders) {
             if (typeof Headers !== 'undefined' && rawHeaders instanceof Headers) {
               rawHeaders.forEach((value, key) => {
@@ -115,21 +138,32 @@ export function installLocalApiInterceptor(): void {
               });
             } else if (Array.isArray(rawHeaders)) {
               for (const [k, v] of rawHeaders) headers[String(k).toLowerCase()] = String(v);
-            } else {
+            } else if (typeof rawHeaders === 'object') {
               for (const [k, v] of Object.entries(rawHeaders as Record<string, string>)) {
                 headers[k.toLowerCase()] = String(v);
               }
             }
           }
 
-          const result = await handleLocalApi(url.pathname, method, body, headers);
+          // Query string: passed through to the local handler so e.g.
+          // GET /voters?status=pending filters like the server does.
+          const query: Record<string, string> = {};
+          url.searchParams.forEach((value, key) => {
+            query[key] = value;
+          });
+
+          const result = await handleLocalApi(url.pathname, method, body, headers, query);
           return new Response(JSON.stringify(result.data), {
             status: result.status,
             headers: { 'Content-Type': 'application/json' },
           });
+        } catch (err) {
+          console.error('[DeviceMode] local API failed:', err);
+          return new Response(
+            JSON.stringify({ error: err instanceof Error ? err.message : 'Local device error' }),
+            { status: 500, headers: { 'Content-Type': 'application/json' } }
+          );
         }
-      } catch (err) {
-        console.error('[DeviceMode] local API failed, falling back to network fetch:', err);
       }
     }
     return nativeFetch(input as any, init);

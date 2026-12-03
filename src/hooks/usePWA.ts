@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { offlineStorage, OfflinePreparationResult } from '../services/offlineStorage';
 import { loadFaceApiModels } from '../services/faceApi';
 
@@ -35,9 +35,14 @@ export function usePWA() {
     }
   }, []);
 
-  // Sync data with server
+  // Sync data with server. The in-flight guard lives in a ref, NOT in
+  // state: the old version depended on `isSyncing`, so every sync
+  // completion created a new callback, re-ran the mount effect below,
+  // and re-synced forever in a loop.
+  const syncingRef = useRef(false);
   const syncOfflineData = useCallback(async () => {
-    if (!navigator.onLine || isSyncing) return;
+    if (!navigator.onLine || syncingRef.current) return;
+    syncingRef.current = true;
     setIsSyncing(true);
     try {
       const success = await offlineStorage.syncRegistryFromServer();
@@ -45,10 +50,11 @@ export function usePWA() {
         setLastSyncTime(new Date());
       }
     } finally {
+      syncingRef.current = false;
       setIsSyncing(false);
       refreshCounts();
     }
-  }, [isSyncing, refreshCounts]);
+  }, [refreshCounts]);
 
   // Prepare everything a normal user can prepare with one tap while online.
   // The face-model loader warms/downloads the model files; the service worker

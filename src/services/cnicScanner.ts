@@ -1,4 +1,3 @@
-import { PORTRAIT_1, PORTRAIT_2, PORTRAIT_4, PORTRAIT_6, PORTRAIT_7 } from './candidatePhotos';
 export interface ParsedCNIC {
   cnic: string;
   name: string;
@@ -215,84 +214,4 @@ export function parseCNICBarcodeData(rawText: string): ParsedCNIC {
   };
 }
 
-/**
- * High-fidelity authentic NADRA citizen presets for instant demoing and field verification
- */
-export const SAMPLE_CNIC_PRESETS = [
-  {
-    cnic: '35201-9482715-3',
-    name: 'Muhammad Asadullah Khan',
-    nameUrdu: 'محمد اسد اللہ خان',
-    father: 'Tariq Mehmood Khan',
-    gender: 'Male' as const,
-    dob: '14-08-1988',
-    province: 'Punjab',
-    district: 'Lahore (NA-127)',
-    constituency: 'NA-127 (Lahore-XI)',
-    pollingStation: 'Govt. Model High School Model Town, Booth #01',
-    electoralBlockCode: '352010104',
-    familyTreeNo: 'FT-9482715',
-    photo: PORTRAIT_1,
-  },
-  {
-    cnic: '42101-5829104-6',
-    name: 'Syeda Fatima Zahra',
-    nameUrdu: 'سیدہ فاطمہ زہرا',
-    father: 'Dr. Syed Ali Raza Gilani',
-    gender: 'Female' as const,
-    dob: '23-03-1994',
-    province: 'Sindh',
-    district: 'Karachi Central (NA-247)',
-    constituency: 'NA-247 (Karachi Central)',
-    pollingStation: 'Sir Syed Govt. Girls Degree College, Nazimabad',
-    electoralBlockCode: '421010802',
-    familyTreeNo: 'FT-5829104',
-    photo: PORTRAIT_6,
-  },
-  {
-    cnic: '61101-7294018-1',
-    name: 'Hamza Farooq Siddiqui',
-    nameUrdu: 'حمزہ فاروق صدیقی',
-    father: 'Farooq Ahmed Siddiqui',
-    gender: 'Male' as const,
-    dob: '05-11-1990',
-    province: 'Islamabad Capital Territory (ICT)',
-    district: 'Islamabad (NA-53)',
-    constituency: 'NA-53 (Islamabad-II)',
-    pollingStation: 'Islamabad College for Boys G-6/3, Hall A',
-    electoralBlockCode: '611010201',
-    familyTreeNo: 'FT-7294018',
-    photo: PORTRAIT_2,
-  },
-  {
-    cnic: '17301-3829105-3',
-    name: 'Zia-ur-Rehman Khattak',
-    nameUrdu: 'ضیاء الرحمٰن خٹک',
-    father: 'Gulzar Khan Khattak',
-    gender: 'Male' as const,
-    dob: '19-09-1985',
-    province: 'Khyber Pakhtunkhwa (KPK)',
-    district: 'Peshawar (NA-28)',
-    constituency: 'NA-28 (Peshawar-I)',
-    pollingStation: 'Edwardes College Hall, Peshawar Cantt',
-    electoralBlockCode: '173010503',
-    familyTreeNo: 'FT-3829105',
-    photo: PORTRAIT_4,
-  },
-  {
-    cnic: '38403-1928475-2',
-    name: 'Ayesha Noor Malik',
-    nameUrdu: 'عائشہ نور ملک',
-    father: 'Malik Khurram Shehzad',
-    gender: 'Female' as const,
-    dob: '12-01-1997',
-    province: 'Punjab',
-    district: 'Sargodha (NA-90)',
-    constituency: 'NA-90 (Sargodha-I)',
-    pollingStation: 'Govt. High School No. 1 Sargodha, Room 4',
-    electoralBlockCode: '384030401',
-    familyTreeNo: 'FT-1928475',
-    photo: PORTRAIT_7,
-  },
-];
 
