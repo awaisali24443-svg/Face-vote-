@@ -160,16 +160,15 @@ export const CastVoteKiosk: React.FC<CastVoteKioskProps> = ({
 
       {/* ONE CLEAN MAIN CARD */}
       <div
-        className={`w-full rounded-3xl border p-6 sm:p-9 text-center flex flex-col items-center shadow-sm ${
-          isLight ? 'bg-white border-slate-200' : 'bg-slate-950/95 border-slate-800'
+        className={`w-full rounded-[28px] border p-6 sm:p-9 text-center flex flex-col items-center shadow-xl ${
+          isLight ? 'bg-white/95 border-slate-200 shadow-slate-300/40' : 'bg-slate-950/90 border-slate-800 shadow-black/40'
         }`}
       >
-        <div
-          className={`w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center mb-3 ${
-            isLight ? 'bg-blue-50 text-blue-700' : 'bg-blue-950/80 text-blue-300'
-          }`}
-        >
-          <ScanFace className="w-8 h-8 sm:w-9 sm:h-9" />
+        <div className="relative mb-4">
+          <div className="absolute -inset-2.5 rounded-[26px] bg-gradient-to-br from-emerald-500/35 to-blue-500/25 blur-lg" aria-hidden="true" />
+          <div className="relative w-16 h-16 sm:w-[72px] sm:h-[72px] rounded-[22px] bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-xl shadow-emerald-600/30 ring-1 ring-white/25">
+            <ScanFace className="w-9 h-9 sm:w-10 sm:h-10" />
+          </div>
         </div>
 
         <h1 className={`text-2xl sm:text-3xl font-black font-display tracking-tight ${isLight ? 'text-blue-950' : 'text-white'}`}>
@@ -198,7 +197,7 @@ export const CastVoteKiosk: React.FC<CastVoteKioskProps> = ({
         <button
           id="start-cast-vote-btn"
           onClick={handleStart}
-          className="mt-7 w-full max-w-sm py-4 sm:py-5 px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-lg sm:text-xl flex items-center justify-center gap-3 transition active:scale-[0.98] cursor-pointer"
+          className="fv-sheen mt-7 w-full max-w-sm py-4 sm:py-5 px-6 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white font-black text-lg sm:text-xl flex items-center justify-center gap-3 transition active:scale-[0.98] cursor-pointer shadow-xl shadow-emerald-600/30"
         >
           <Vote className="w-7 h-7 shrink-0" />
           <span>{isUrdu ? 'ووٹ ڈالیں' : 'Cast Vote'}</span>
@@ -211,8 +210,13 @@ export const CastVoteKiosk: React.FC<CastVoteKioskProps> = ({
             { number: '2', en: 'Face check', ur: 'چہرے کی تصدیق' },
             { number: '3', en: 'Pick & confirm', ur: 'منتخب کر کے تصدیق کریں' },
           ].map((step) => (
-            <div key={step.number} className="flex flex-col items-center gap-1.5 py-1">
-              <div className="w-6 h-6 rounded-full bg-blue-600 text-white flex items-center justify-center text-xs font-black">
+            <div
+              key={step.number}
+              className={`flex flex-col items-center gap-1.5 py-3 px-1 rounded-2xl border ${
+                isLight ? 'bg-slate-50 border-slate-200' : 'bg-slate-900/80 border-slate-800'
+              }`}
+            >
+              <div className="w-6 h-6 rounded-full bg-gradient-to-br from-emerald-600 to-teal-500 text-white flex items-center justify-center text-xs font-black shadow-md shadow-emerald-600/25">
                 {step.number}
               </div>
               <div className={`text-[11px] sm:text-xs font-bold leading-tight ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>

@@ -204,3 +204,66 @@ body {
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
+
+/* ============================================================
+   v1.4 visual system
+   - fv-shell: layered gradient-mesh app background (both themes)
+   - fv-view: soft enter animation when switching tabs
+   - fv-sheen: moving highlight for the hero Cast Vote button
+   ============================================================ */
+.fv-shell {
+  background-color: #070d18;
+  background-image:
+    radial-gradient(720px 420px at 12% -6%, rgba(16, 185, 129, 0.16), transparent 62%),
+    radial-gradient(640px 420px at 96% 0%, rgba(37, 99, 235, 0.14), transparent 60%),
+    radial-gradient(900px 620px at 50% 112%, rgba(13, 148, 136, 0.10), transparent 65%);
+  background-attachment: fixed;
+}
+
+.light .fv-shell,
+[data-theme="light"] .fv-shell {
+  background-color: #eef4fc;
+  background-image:
+    radial-gradient(720px 420px at 12% -6%, rgba(16, 185, 129, 0.14), transparent 62%),
+    radial-gradient(640px 420px at 96% 0%, rgba(59, 130, 246, 0.13), transparent 60%),
+    radial-gradient(900px 620px at 50% 112%, rgba(45, 212, 191, 0.10), transparent 65%);
+}
+
+@keyframes fvViewIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.fv-view {
+  animation: fvViewIn 0.28s ease both;
+}
+
+.fv-sheen {
+  position: relative;
+  overflow: hidden;
+}
+
+.fv-sheen::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 32%, rgba(255, 255, 255, 0.35) 50%, transparent 68%);
+  transform: translateX(-120%);
+  animation: fvSheen 3.2s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes fvSheen {
+  0%, 55% {
+    transform: translateX(-120%);
+  }
+  85%, 100% {
+    transform: translateX(120%);
+  }
+}

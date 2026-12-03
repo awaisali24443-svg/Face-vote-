@@ -1,6 +1,7 @@
 export interface Voter {
   id: number;
   name: string;
+  name_urdu?: string;
   cnic?: string;
   father_name?: string;
   gender?: 'Male' | 'Female' | 'Transgender';
@@ -24,6 +25,7 @@ export interface Voter {
 export interface Candidate {
   id: string;
   name: string;
+  name_urdu?: string;
   party: string;
   tagline: string;
   sign_name: string;
@@ -44,6 +46,7 @@ export interface Candidate {
 export interface PublicCandidateResult {
   id: string;
   name: string;
+  name_urdu?: string;
   party: string;
   tagline: string;
   sign_name: string;
@@ -69,6 +72,8 @@ export interface PublicElectionResults {
   totalVotesCast: number;
   totalRegistered: number;
   turnoutPercentage: number;
+  /** Ballots whose choice matches no candidate on the ballot paper. */
+  unmatchedVotes?: number;
   candidates: PublicCandidateResult[];
   lastUpdated: string;
 }

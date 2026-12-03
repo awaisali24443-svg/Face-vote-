@@ -22,8 +22,8 @@ export const Header: React.FC<HeaderProps> = ({ onBrandClick }) => {
       id="main-app-header"
       className={`sticky top-0 z-40 border-b shadow-sm transition-colors duration-300 ${
         isLight
-          ? 'border-slate-200 bg-white/95 backdrop-blur'
-          : 'border-slate-800 bg-slate-950/95 backdrop-blur'
+          ? 'border-slate-200/80 bg-white/80 backdrop-blur-xl'
+          : 'border-slate-800/80 bg-slate-950/75 backdrop-blur-xl'
       }`}
     >
       <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
@@ -38,11 +38,7 @@ export const Header: React.FC<HeaderProps> = ({ onBrandClick }) => {
             className="flex items-center gap-2.5 text-left cursor-pointer min-h-[48px]"
           >
             <div
-              className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 shadow-sm ${
-                isLight
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-emerald-600/90 text-white'
-              }`}
+              className="h-10 w-10 rounded-xl flex items-center justify-center shrink-0 bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-lg shadow-emerald-600/25"
             >
               <ScanFace className="w-5 h-5" />
             </div>

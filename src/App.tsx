@@ -1,14 +1,34 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
+import { Vote } from 'lucide-react';
 import { Header } from './components/Header';
 import { BottomNav } from './components/BottomNav';
 import { CheckInView } from './components/CheckInView';
-import { BallotView } from './components/BallotView';
-import { PublicResultsBallotView } from './components/PublicResultsBallotView';
-import { AdminView, AdminTab } from './components/AdminView';
 import { loadFaceApiModels } from './services/faceApi';
 import { isDeviceMode, removeCachedDummyVoters } from './services/deviceMode';
 import { Voter } from './types';
 import { useTheme } from './context/ThemeContext';
+import type { AdminTab } from './components/AdminView';
+
+// Heavy screens load on demand (separate chunks) so the home screen —
+// the first thing a voter/officer sees — starts as fast as possible.
+// Ballot loads while the face check runs; Admin/Results load on tap.
+const BallotView = lazy(() =>
+  import('./components/BallotView').then((m) => ({ default: m.BallotView }))
+);
+const PublicResultsBallotView = lazy(() =>
+  import('./components/PublicResultsBallotView').then((m) => ({ default: m.PublicResultsBallotView }))
+);
+const AdminView = lazy(() =>
+  import('./components/AdminView').then((m) => ({ default: m.AdminView }))
+);
+
+const ViewLoader: React.FC = () => (
+  <div className="w-full flex flex-col items-center justify-center py-24" aria-label="Loading">
+    <div className="w-16 h-16 rounded-3xl bg-gradient-to-br from-emerald-500 to-teal-600 shadow-xl shadow-emerald-600/25 flex items-center justify-center animate-pulse">
+      <Vote className="w-8 h-8 text-white" />
+    </div>
+  </div>
+);
 
 export default function App() {
   const { isLight } = useTheme();
@@ -56,32 +76,37 @@ export default function App() {
 
   return (
     <div
-      className={`min-h-screen flex flex-col font-sans relative overflow-x-hidden transition-colors duration-300 ${
+      className={`fv-shell min-h-screen flex flex-col font-sans relative overflow-x-hidden transition-colors duration-300 ${
         isLight
-          ? 'bg-[#f4f8fe] text-blue-950 selection:bg-blue-600 selection:text-white'
-          : 'bg-[#090e17] text-slate-100 selection:bg-blue-500 selection:text-white'
+          ? 'text-blue-950 selection:bg-blue-600 selection:text-white'
+          : 'text-slate-100 selection:bg-blue-500 selection:text-white'
       }`}
     >
       {/* Top app bar */}
       <Header
         onBrandClick={() => {
           setActiveBallotVoter(null);
+          setBallotToken(null);
           setCurrentTab('checkin');
         }}
       />
 
-      {/* Main Content Area — bottom padding clears the fixed bottom nav */}
-      <main className={`flex-1 flex flex-col items-center justify-start p-2 sm:p-4 md:p-6 w-full relative z-10 ${activeBallotVoter ? '' : 'pb-24'}`}>
+      {/* Main Content Area — bottom padding clears the floating bottom nav */}
+      <main className={`flex-1 flex flex-col items-center justify-start p-2 sm:p-4 md:p-6 w-full relative z-10 ${activeBallotVoter ? '' : 'pb-28'}`}>
         {/* If an eligible voter has checked in and is on the ballot screen */}
         {activeBallotVoter ? (
-          <BallotView
-            voter={activeBallotVoter}
-            ballotToken={ballotToken}
-            onVoteComplete={handleVoteComplete}
-            onCancel={handleCancelBallot}
-          />
+          <div key="ballot" className="fv-view w-full flex flex-col items-center">
+            <Suspense fallback={<ViewLoader />}>
+              <BallotView
+                voter={activeBallotVoter}
+                ballotToken={ballotToken}
+                onVoteComplete={handleVoteComplete}
+                onCancel={handleCancelBallot}
+              />
+            </Suspense>
+          </div>
         ) : (
-          <>
+          <div key={currentTab} className="fv-view w-full flex flex-col items-center">
             {currentTab === 'checkin' && (
               <CheckInView
                 onProceedToBallot={handleProceedToBallot}
@@ -93,18 +118,22 @@ export default function App() {
             )}
 
             {currentTab === 'results' && (
-              <PublicResultsBallotView
-                onGoToKiosk={() => setCurrentTab('checkin')}
-              />
+              <Suspense fallback={<ViewLoader />}>
+                <PublicResultsBallotView
+                  onGoToKiosk={() => setCurrentTab('checkin')}
+                />
+              </Suspense>
             )}
 
             {currentTab === 'admin' && (
-              <AdminView
-                initialSubTab={adminSubTab}
-                onGoToKiosk={() => setCurrentTab('checkin')}
-              />
+              <Suspense fallback={<ViewLoader />}>
+                <AdminView
+                  initialSubTab={adminSubTab}
+                  onGoToKiosk={() => setCurrentTab('checkin')}
+                />
+              </Suspense>
             )}
-          </>
+          </div>
         )}
       </main>
 
@@ -124,4 +153,3 @@ export default function App() {
     </div>
   );
 }
-
