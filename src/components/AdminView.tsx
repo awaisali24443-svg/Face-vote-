@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   BarChart3,
   Users,
@@ -54,6 +54,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
   const [resetting, setResetting] = useState<boolean>(false);
   const [thresholdInput, setThresholdInput] = useState<number>(0.82);
   const [thresholdSaved, setThresholdSaved] = useState<boolean>(false);
+  const thresholdSaveTimerRef = useRef<number | null>(null);
 
   // Security gate - Strictly locked by default to protect election integrity
   const [isLocked, setIsLocked] = useState<boolean>(true);
@@ -91,20 +92,37 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
   const handleUpdateThreshold = async (newVal: number) => {
     cyberSound.playClick();
     setThresholdInput(newVal);
-    try {
-      const res = await fetch('/api/admin/threshold', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...adminHeaders() },
-        body: JSON.stringify({ threshold: newVal }),
-      });
-      if (res.ok) {
-        setThresholdSaved(true);
-        setTimeout(() => setThresholdSaved(false), 2000);
-      }
-    } catch (err) {
-      console.error('Failed to save threshold:', err);
+    // Debounce: dragging the slider used to fire one POST per 0.01 step
+    // (~30 requests per drag). Save once, 400ms after the last change.
+    if (thresholdSaveTimerRef.current) {
+      clearTimeout(thresholdSaveTimerRef.current);
     }
+    thresholdSaveTimerRef.current = window.setTimeout(async () => {
+      try {
+        const res = await fetch('/api/admin/threshold', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+          body: JSON.stringify({ threshold: newVal }),
+        });
+        if (res.ok) {
+          setThresholdSaved(true);
+          window.setTimeout(() => setThresholdSaved(false), 2000);
+        }
+      } catch (err) {
+        console.error('Failed to save threshold:', err);
+      }
+    }, 400);
   };
+
+  // Never leave a pending threshold save (or its "saved" flag timer)
+  // firing after the desk unmounts.
+  useEffect(() => {
+    return () => {
+      if (thresholdSaveTimerRef.current) {
+        clearTimeout(thresholdSaveTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleReset = async (clearAll: boolean) => {
     cyberSound.playClick();

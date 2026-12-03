@@ -83,7 +83,7 @@ export const CandidateEditorModal: React.FC<CandidateEditorModalProps> = ({
       setSignName('Cricket Bat (بلہ)');
       setSignIcon('bat');
       setSignImageUrl('');
-      setPhotoUrl(PRESET_PHOTOS[0]);
+      setPhotoUrl('');
       setEducation('');
       setProfession('');
       setAge('');

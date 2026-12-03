@@ -43,6 +43,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
   const [voteSuccess, setVoteSuccess] = useState<boolean>(false);
   const [submissionMode, setSubmissionMode] = useState<'online' | 'offline'>('online');
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [receiptCode, setReceiptCode] = useState<string | null>(null);
 
   // Load candidates from backend or local cache
   useEffect(() => {
@@ -71,6 +72,10 @@ export const BallotView: React.FC<BallotViewProps> = ({
             }
             setIsLoading(false);
           }
+        } else if (isMounted) {
+          // Non-OK response (e.g. 401/500) is not a throw: clear the
+          // spinner instead of leaving the ballot stuck loading forever.
+          setIsLoading(false);
         }
       } catch (err) {
         console.warn('Network offline or failed, using cached candidates:', err);
@@ -128,11 +133,20 @@ export const BallotView: React.FC<BallotViewProps> = ({
             setSubmissionMode('online');
             offlineStorage.markVoterAsVotedLocally(voter.id);
             cyberSound.playVoteSuccess();
+            // Show the voter their verifiable receipt code (the cast
+            // response carries a real SHA-256 receipt hash).
+            const shortReceipt =
+              typeof data.receiptHash === 'string' && data.receiptHash.length >= 16
+                ? data.receiptHash.slice(0, 16).toUpperCase()
+                : null;
+            setReceiptCode(shortReceipt);
             setVoteSuccess(true);
             setTimeout(() => {
               onVoteComplete(
-                isUrdu
-                  ? `${voter.name}`
+                shortReceipt
+                  ? isUrdu
+                    ? `${voter.name} — رسید: ${shortReceipt}`
+                    : `${voter.name} — Receipt: ${shortReceipt}`
                   : `${voter.name}`
               );
             }, 1800);
@@ -227,6 +241,16 @@ export const BallotView: React.FC<BallotViewProps> = ({
               ? 'Your vote has been recorded on this device.'
               : 'Your vote has been recorded by the server.'}
           </p>
+          {submissionMode === 'online' && receiptCode && (
+            <div className={`mt-5 inline-block px-4 py-2.5 rounded-xl border ${isLight ? 'bg-slate-50 border-slate-300' : 'bg-slate-950 border-slate-700'}`}>
+              <div className={`text-[10px] font-black uppercase tracking-widest ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+                {isUrdu ? 'ووٹ کی رسید کوڈ' : 'Vote Receipt Code'}
+              </div>
+              <div className="font-mono font-black text-base sm:text-lg tracking-wider text-emerald-600 dark:text-emerald-400">
+                {receiptCode}
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-4 sm:space-y-6">

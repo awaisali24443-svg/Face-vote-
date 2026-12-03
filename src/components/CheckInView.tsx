@@ -92,6 +92,9 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
   // Public roll counts from /api/config — used to stop the camera opening
   // when nobody can possibly match (empty voter roll).
   const [rollCounts, setRollCounts] = useState<{ registered: number; approved: number } | null>(null);
+  // The officer-configured match threshold, so the offline-cache fallback
+  // matcher judges faces by the same strictness as the real backend.
+  const configuredThresholdRef = useRef<number>(0.82);
   const [showNoVoters, setShowNoVoters] = useState<boolean>(false);
 
   useEffect(() => {
@@ -102,6 +105,9 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
       .then((data) => {
         if (!cancelled && data && typeof data.approved_voters === 'number') {
           setRollCounts({ registered: data.registered_voters ?? 0, approved: data.approved_voters });
+        }
+        if (!cancelled && data && typeof data.threshold === 'number') {
+          configuredThresholdRef.current = data.threshold;
         }
       })
       .catch(() => {});
@@ -243,8 +249,9 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
 
     try {
       // Multi-frame averaged descriptor: ~0.5s of samples averaged together
-      // is far more accurate than any single frame.
-      const descriptorResult = await extractAveragedFaceDescriptor(videoRef.current, 3);
+      // is far more accurate than any single frame. Strict full-face is
+      // required here (same as enrolment) — a cropped face must not match.
+      const descriptorResult = await extractAveragedFaceDescriptor(videoRef.current, 3, true);
       if (!descriptorResult || !descriptorResult.embedding) {
         setStatus('not_registered');
         return;
@@ -289,7 +296,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
       }
 
       // Offline client-side biometric matching
-      const localResult = offlineStorage.matchLocalVoter(probeEmbedding, 0.78);
+      const localResult = offlineStorage.matchLocalVoter(probeEmbedding, configuredThresholdRef.current);
       if (localResult.match && localResult.voter) {
         setMatchedVoter(localResult.voter);
         if (localResult.voter.has_voted) {
@@ -345,6 +352,14 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
     }, 900);
   }, [facePresent, executeMatch, microMotion, spoofWarning]);
 
+  // The tracking loop below must NOT depend on handleVerify: it changes
+  // whenever facePresent/microMotion/spoofWarning change (~12x/sec),
+  // which used to tear down and restart the rAF loop constantly.
+  // The ref always calls the latest handleVerify without re-running
+  // the effect.
+  const handleVerifyRef = useRef(handleVerify);
+  handleVerifyRef.current = handleVerify;
+
   // Reset State to Scan Again
   const handleReset = useCallback(() => {
     setStatus('position_face');
@@ -367,9 +382,21 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
 
     let isSubscribed = true;
     let animId: number;
+    let lastDetectMs = 0;
 
     const trackLoop = async () => {
       if (!isSubscribed) return;
+
+      // Cap detection at ~12 fps: the neural detector is the hottest loop
+      // in the app; more frames than this only drain battery and heat
+      // low-end phones without improving matching. (Auto-verify then needs
+      // ~1.5s of steady face presence — steadier, fewer false triggers.)
+      const nowMs = performance.now();
+      if (nowMs - lastDetectMs < 80) {
+        animId = requestAnimationFrame(trackLoop);
+        return;
+      }
+      lastDetectMs = nowMs;
 
       if (
         videoRef.current &&
@@ -428,7 +455,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
               statusRef.current === 'position_face'
             ) {
               autoScanTriggeredRef.current = true;
-              handleVerify();
+              handleVerifyRef.current();
             }
           } else if (isSubscribed) {
             setFacePresent(false);
@@ -453,7 +480,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
       isSubscribed = false;
       cancelAnimationFrame(animId);
     };
-  }, [isKioskMode, handleVerify]);
+  }, [isKioskMode]);
 
   // If in Kiosk Mode, show main kiosk landing card
   if (isKioskMode) {
@@ -626,7 +653,6 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
           ear={currentEAR}
           headTilt={headTilt}
           videoRef={videoRef}
-          showCallouts={false}
           fullFaceValidation={fullFaceValidation}
         />
 

@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Search,
   ShieldCheck,
+  ShieldAlert,
   UserCheck,
   UserX,
   Cpu,
@@ -41,15 +42,17 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
   const [expandedPhoto, setExpandedPhoto] = useState<{ name: string; photo: string; id: number } | null>(null);
   const [printVoterModal, setPrintVoterModal] = useState<Voter | null>(null);
 
-  // Counts
+  // Counts — "eligible" means approved and not yet voted; a suspended
+  // (rejected) voter must not be counted or listed as eligible.
+  const isEligibleVoter = (v: Voter) => v.approval_status === 'approved' && !v.has_voted;
   const totalVoters = voters.length;
   const totalVoted = voters.filter((v) => v.has_voted).length;
-  const totalEligible = totalVoters - totalVoted;
+  const totalEligible = voters.filter(isEligibleVoter).length;
 
   // Filtered list
   const filteredVoters = voters.filter((voter) => {
     if (filter === 'voted' && !voter.has_voted) return false;
-    if (filter === 'eligible' && voter.has_voted) return false;
+    if (filter === 'eligible' && !isEligibleVoter(voter)) return false;
 
     if (searchQuery.trim()) {
       const query = searchQuery.toLowerCase();
@@ -64,7 +67,7 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
   });
 
   return (
-    <div className="space-y-6 font-mono">
+    <div className="space-y-6">
       {/* Top Controls Bar */}
       <div className={`p-6 rounded-3xl border shadow-xl space-y-4 ${
         isLight ? 'bg-white border-slate-300' : 'bg-slate-900/90 border-cyan-900/60'
@@ -247,7 +250,7 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
                     >
                       {voter.photo ? (
                         <>
-                          <img
+                          <img loading="lazy" decoding="async"
                             src={voter.photo}
                             alt={voter.name}
                             referrerPolicy="no-referrer"
@@ -304,6 +307,15 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
                       }`}>
                         <UserCheck className="w-3 h-3" />
                         <span>{isUrdu ? 'ووٹ کاسٹ شدہ' : 'BALLOT CAST'}</span>
+                      </span>
+                    ) : voter.approval_status === 'rejected' ? (
+                      <span className={`px-2.5 py-1 rounded-lg border font-bold text-[10px] uppercase tracking-wider flex items-center space-x-1 ${
+                        isLight
+                          ? 'bg-rose-100 border-rose-300 text-rose-800'
+                          : 'bg-rose-950 border-rose-700 text-rose-300'
+                      }`}>
+                        <ShieldAlert className="w-3 h-3" />
+                        <span>{isUrdu ? 'معطل' : 'SUSPENDED'}</span>
                       </span>
                     ) : (
                       <span className={`px-2.5 py-1 rounded-lg border font-bold text-[10px] uppercase tracking-wider flex items-center space-x-1 ${
@@ -399,7 +411,7 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
             <div className={`relative w-full aspect-square rounded-2xl overflow-hidden border-2 shadow-lg ${
               isLight ? 'bg-slate-100 border-cyan-400' : 'bg-slate-950 border-cyan-400 shadow-[0_0_30px_rgba(34,211,238,0.3)]'
             }`}>
-              <img
+              <img loading="lazy" decoding="async"
                 src={expandedPhoto.photo}
                 alt={expandedPhoto.name}
                 referrerPolicy="no-referrer"
@@ -427,6 +439,7 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
       {/* Print Voter Registration Card Modal */}
       {printVoterModal && (
         <PrintVoterCardModal
+          isOpen={!!printVoterModal}
           voter={printVoterModal}
           onClose={() => setPrintVoterModal(null)}
         />

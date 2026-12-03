@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   UserPlus,
   Edit3,
@@ -27,6 +27,7 @@ import {
   getLocalizedTagline,
 } from '../services/urduCandidateHelper';
 import { cyberSound } from '../services/soundEffects';
+import { isAppShell } from '../services/deviceMode';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
 import { adminHeaders } from '../services/adminAuth';
@@ -60,6 +61,19 @@ export const AdminCandidateStudio: React.FC<AdminCandidateStudioProps> = ({
   );
   const [configSaved, setConfigSaved] = useState<boolean>(false);
   const [isSavingConfig, setIsSavingConfig] = useState<boolean>(false);
+
+  // The studio can mount before AdminView's async fetch returns (config
+  // is null), leaving the useState initialisers above stuck on demo
+  // defaults. Apply the real config once when it first arrives — after
+  // that the officer's own edits own the fields, never the server.
+  const configAppliedRef = useRef(false);
+  useEffect(() => {
+    if (!config || configAppliedRef.current) return;
+    configAppliedRef.current = true;
+    setIsBallotLocked(config.isBallotLocked);
+    setElectionTitle(config.title);
+    setElectionSubtitle(config.subtitle);
+  }, [config]);
 
   const handleSaveConfig = async () => {
     cyberSound.playClick();
@@ -227,7 +241,10 @@ export const AdminCandidateStudio: React.FC<AdminCandidateStudioProps> = ({
               <span>{showBallotPreview ? 'HIDE BALLOT SHEET' : 'VIEW BALLOT SHEET'}</span>
             </button>
 
-            {/* Add Candidate via Image (AI) */}
+            {/* Add Candidate via Image (AI) — online/server feature only.
+                Inside the Android/Windows apps it cannot work offline, so
+                the button is hidden there instead of looking broken. */}
+            {!isAppShell() && (
             <button
               onClick={() => {
                 if (isBallotLocked) {
@@ -249,6 +266,7 @@ export const AdminCandidateStudio: React.FC<AdminCandidateStudioProps> = ({
               <Sparkles className="w-4 h-4 text-emerald-300" />
               <span>{isUrdu ? 'تصویر سے امیدوار شامل کریں' : 'ADD VIA IMAGE (AI)'}</span>
             </button>
+            )}
 
             {/* Add Candidate Button */}
             <button
@@ -374,7 +392,7 @@ export const AdminCandidateStudio: React.FC<AdminCandidateStudioProps> = ({
                       isLight ? 'bg-white border-slate-300' : 'bg-slate-950 border-slate-700'
                     }`}>
                       {cand.photo_url ? (
-                        <img
+                        <img loading="lazy" decoding="async"
                           src={cand.photo_url}
                           alt={cand.name}
                           referrerPolicy="no-referrer"
@@ -474,7 +492,7 @@ export const AdminCandidateStudio: React.FC<AdminCandidateStudioProps> = ({
                     isLight ? 'bg-slate-100 border-slate-300' : 'bg-slate-950 border-slate-700'
                   }`}>
                     {candidate.photo_url ? (
-                      <img
+                      <img loading="lazy" decoding="async"
                         src={candidate.photo_url}
                         alt={candidate.name}
                         referrerPolicy="no-referrer"

@@ -44,7 +44,6 @@ export const CandidateImageScannerModal: React.FC<CandidateImageScannerModalProp
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [imagePreview, setImagePreview] = useState<string | null>(null);
-  const [mimeType, setMimeType] = useState<string>('image/jpeg');
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [extractedData, setExtractedData] = useState<any | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -57,7 +56,6 @@ export const CandidateImageScannerModal: React.FC<CandidateImageScannerModalProp
 
     setErrorMessage(null);
     setExtractedData(null);
-    setMimeType(file.type || 'image/jpeg');
 
     const reader = new FileReader();
     reader.onload = (event) => {
@@ -100,7 +98,7 @@ export const CandidateImageScannerModal: React.FC<CandidateImageScannerModalProp
     }
   };
 
-  const handleApply = (openEditor = false) => {
+  const handleApply = () => {
     if (!extractedData) return;
 
     cyberSound.playClick();
@@ -128,7 +126,7 @@ export const CandidateImageScannerModal: React.FC<CandidateImageScannerModalProp
         party: 'Pakistan Tehreek-e-Insaf (PTI)',
         partyUrdu: 'پاکستان تحریک انصاف',
         sign_name: 'Cricket Bat (بلہ)',
-        sign_icon: 'zap',
+        sign_icon: 'bat',
         tagline: 'Empowering youth, judicial transparency, anti-corruption reforms, and citizen digital governance.',
         taglineUrdu: 'نوجوانوں کی خودمختاری، عدالتی شفافیت اور جدید ڈیجیٹل گورننس۔',
         summary: 'Official ECP nomination banner with Cricket Bat symbol.',
@@ -453,7 +451,7 @@ export const CandidateImageScannerModal: React.FC<CandidateImageScannerModalProp
                       <div className="pt-2 flex flex-col sm:flex-row gap-2">
                         <button
                           type="button"
-                          onClick={() => handleApply(false)}
+                          onClick={() => handleApply()}
                           className="flex-1 py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center justify-center space-x-2 shadow-lg cursor-pointer"
                         >
                           <CheckCircle2 className="w-4 h-4 text-slate-950" />

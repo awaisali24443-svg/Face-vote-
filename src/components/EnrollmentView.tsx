@@ -37,7 +37,7 @@ import { BiometricMeshCanvas } from './BiometricMeshCanvas';
 import { VectorMatrixVisualizer } from './VectorMatrixVisualizer';
 import { CNICBarcodeScannerModal } from './CNICBarcodeScannerModal';
 import { PrintVoterCardModal } from './PrintVoterCardModal';
-import { ParsedCNIC, formatCNICString, getProvinceFromCNIC, getDistrictFromCNIC, getGenderFromCNIC, SAMPLE_CNIC_PRESETS } from '../services/cnicScanner';
+import { ParsedCNIC, formatCNICString, getProvinceFromCNIC, getDistrictFromCNIC, getGenderFromCNIC } from '../services/cnicScanner';
 import { cyberSound } from '../services/soundEffects';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -77,14 +77,14 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
   const [voterCnic, setVoterCnic] = useState<string>('');
   const [fatherName, setFatherName] = useState<string>('');
   const [gender, setGender] = useState<'Male' | 'Female' | 'Transgender'>('Male');
-  const [dob, setDob] = useState<string>('14-08-1992');
+  const [dob, setDob] = useState<string>('');
   const [province, setProvince] = useState<string>('Punjab');
   const [district, setDistrict] = useState<string>('Lahore (NA-127)');
   const [constituency, setConstituency] = useState<string>('NA-127 (Lahore-XI)');
   const [pollingStation, setPollingStation] = useState<string>('Govt. Model High School, Booth #01');
-  const [electoralBlockCode, setElectoralBlockCode] = useState<string>('352010104');
-  const [familyTreeNo, setFamilyTreeNo] = useState<string>('FT-9482715');
-  const [nadraVerified, setNadraVerified] = useState<boolean>(true);
+  const [electoralBlockCode, setElectoralBlockCode] = useState<string>('');
+  const [familyTreeNo, setFamilyTreeNo] = useState<string>('');
+  const [nadraVerified, setNadraVerified] = useState<boolean>(false);
   const [uploadedPhoto, setUploadedPhoto] = useState<string | null>(null);
   const [showAdvancedFields, setShowAdvancedFields] = useState<boolean>(false);
 
@@ -206,8 +206,8 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
       const isPermDenied = err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError' || String(err).includes('Permission denied') || String(err).includes('NotAllowedError');
       setCameraError(
         isPermDenied
-          ? 'Camera permission was denied. You can grant access or use the Upload Photo / Demo option below.'
-          : 'Unable to connect to optical hardware. You can use the Upload Photo / Demo option below.'
+          ? 'Camera permission was denied. You can grant access or use the Upload Photo option below.'
+          : 'Unable to connect to optical hardware. You can use the Upload Photo option below.'
       );
     }
   }, []);
@@ -443,11 +443,6 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
     reader.readAsDataURL(file);
   };
 
-  // Select preset portrait photo
-  const handleSelectPresetPhoto = (photoUrl: string) => {
-    cyberSound.playClick();
-    processImageSource(photoUrl);
-  };
 
   // Enroll voter directly using uploaded image & extracted 128-D descriptor
   const handleEnrollWithUploadedPhoto = async () => {
@@ -554,6 +549,21 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
     setCapturedSnapshot(null);
     setEnrolledEmbedding(null);
     setVoterName('');
+    setVoterCnic('');
+    setFatherName('');
+    setGender('Male');
+    setDob('');
+    setProvince('Punjab');
+    setDistrict('Lahore (NA-127)');
+    setConstituency('NA-127 (Lahore-XI)');
+    setPollingStation('Govt. Model High School, Booth #01');
+    setElectoralBlockCode('');
+    setFamilyTreeNo('');
+    setNadraVerified(false);
+    setUploadedPhoto(null);
+    setUploadedDescriptor(null);
+    setUploadedImagePreview(null);
+    setCaptureMode('camera');
     setErrorMessage(null);
     setDuplicateConflict(null);
     setFaceCount(0);
@@ -737,6 +747,23 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
               <span>{isUrdu ? 'پرنٹ کارڈ' : 'Print Voter Card'}</span>
             </button>
 
+            {enrolledEmbedding && enrolledEmbedding.length === 128 && (
+              <button
+                onClick={() => {
+                  cyberSound.playClick();
+                  setIsMatrixModalOpen(true);
+                }}
+                className={`px-6 py-3.5 rounded-xl font-bold text-xs border flex items-center justify-center space-x-2 cursor-pointer transition ${
+                  isLight
+                    ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
+                    : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-700'
+                }`}
+              >
+                <Fingerprint className={`w-4 h-4 ${isLight ? 'text-blue-700' : 'text-cyan-400'}`} />
+                <span>{isUrdu ? '128-D ویکٹر دیکھیں' : 'View 128-D Vector'}</span>
+              </button>
+            )}
+
             <button
               id="enroll-another-btn"
               onClick={handleResetForNext}
@@ -838,52 +865,6 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
               </div>
             </div>
 
-            {/* Sample NADRA Citizen Quick-Select Presets */}
-            <div className="mb-6">
-              <div className="flex items-center justify-between mb-2">
-                <span className={`text-[10px] uppercase font-bold tracking-wider ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
-                  QUICK LOAD SAMPLE NADRA RECORDS (FOR DEMO / TESTING)
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {SAMPLE_CNIC_PRESETS.map((preset) => (
-                  <button
-                    key={preset.cnic}
-                    type="button"
-                    onClick={() => {
-                      cyberSound.playClick();
-                      setVoterCnic(preset.cnic);
-                      setVoterName(preset.name);
-                      setFatherName(preset.father);
-                      setGender(preset.gender);
-                      setDob(preset.dob);
-                      setProvince(preset.province);
-                      setDistrict(preset.district);
-                      setConstituency(preset.constituency);
-                      setPollingStation(preset.pollingStation);
-                      setElectoralBlockCode(preset.electoralBlockCode);
-                      setFamilyTreeNo(preset.familyTreeNo);
-                      if (preset.photo) setUploadedPhoto(preset.photo);
-                      setNadraVerified(true);
-                      setErrorMessage(null);
-                    }}
-                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center space-x-1.5 transition cursor-pointer ${
-                      voterCnic === preset.cnic
-                        ? isLight
-                          ? 'bg-cyan-100 text-cyan-900 border-cyan-500 shadow-sm'
-                          : 'bg-cyan-950 text-cyan-300 border-cyan-400 shadow-[0_0_10px_rgba(34,211,238,0.3)]'
-                        : isLight
-                        ? 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
-                        : 'bg-slate-950 hover:bg-slate-800 text-slate-400 border-slate-800'
-                    }`}
-                  >
-                    <span>{preset.name}</span>
-                    <span className="text-[9px] opacity-75">({preset.district})</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
             {/* Voter CNIC Field */}
             <div className="space-y-2 mb-4">
               <div className="flex items-center justify-between">
@@ -900,7 +881,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                   const formatted = formatCNICString(e.target.value);
                   setVoterCnic(formatted);
                   if (formatted.replace(/\D/g, '').length >= 5) {
-                    setProvince(getProvinceFromCNIC(formatted));
+                    setProvince(getProvinceFromCNIC(formatted).province);
                     setDistrict(getDistrictFromCNIC(formatted));
                   }
                   if (formatted.replace(/\D/g, '').length === 13) {
@@ -1093,6 +1074,18 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                       />
                     </div>
                   </div>
+
+                  {/* Officer attestation: only check this after actually
+                      seeing the voter's CNIC (scan sets it automatically). */}
+                  <label className={`mt-3 flex items-center space-x-2 text-xs font-bold cursor-pointer ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
+                    <input
+                      type="checkbox"
+                      checked={nadraVerified}
+                      onChange={(e) => setNadraVerified(e.target.checked)}
+                      className="w-4 h-4 accent-emerald-600"
+                    />
+                    <span>{isUrdu ? 'نادرا تصدیق شدہ (شناختی کارڈ دیکھا گیا)' : 'NADRA verified — officer checked the CNIC'}</span>
+                  </label>
                 </div>
               )}
             </div>
@@ -1257,7 +1250,6 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                     ear={currentEAR}
                     headTilt={0}
                     videoRef={videoRef}
-                    showCallouts={true}
                     fullFaceValidation={fullFaceValidation}
                   />
 
@@ -1525,43 +1517,6 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                     </div>
                   </label>
 
-                  {/* Fast Preset Portraits */}
-                  <div className="mt-5">
-                    <div className={`text-[11px] font-bold uppercase tracking-wider mb-2.5 flex items-center justify-between ${
-                      isLight ? 'text-slate-600' : 'text-slate-400'
-                    }`}>
-                      <span>OR CHOOSE TEST CITIZEN PORTRAIT PRESETS:</span>
-                    </div>
-
-                    <div className="grid grid-cols-4 sm:grid-cols-6 gap-2.5">
-                      {SAMPLE_CNIC_PRESETS.map((preset, idx) => (
-                        <button
-                          key={idx}
-                          type="button"
-                          onClick={() => {
-                            if (preset.photo) handleSelectPresetPhoto(preset.photo);
-                          }}
-                          className={`group relative rounded-xl overflow-hidden border p-1 text-center transition cursor-pointer ${
-                            uploadedImagePreview === preset.photo
-                              ? 'border-indigo-500 ring-2 ring-indigo-400 bg-indigo-950/30'
-                              : isLight
-                              ? 'border-slate-300 hover:border-indigo-400 bg-slate-50'
-                              : 'border-slate-800 hover:border-indigo-500 bg-slate-950'
-                          }`}
-                        >
-                          <img
-                            src={preset.photo}
-                            alt={preset.name}
-                            referrerPolicy="no-referrer"
-                            className="w-full aspect-square object-cover rounded-lg group-hover:scale-105 transition"
-                          />
-                          <div className={`text-[10px] font-bold truncate mt-1 ${isLight ? 'text-slate-800' : 'text-slate-300'}`}>
-                            {preset.name.split(' ')[0]}
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
                 </div>
               </div>
 
@@ -1849,8 +1804,6 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
         isOpen={isMatrixModalOpen}
         onClose={() => setIsMatrixModalOpen(false)}
         embedding={enrolledEmbedding}
-        score={0.99}
-        threshold={0.6}
         voterName={enrolledVoter?.name}
       />
 
