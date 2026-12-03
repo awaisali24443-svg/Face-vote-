@@ -7,6 +7,7 @@ const CANDIDATES_STORAGE_KEY = 'facevote_local_candidates_v2';
 const OFFLINE_VOTES_KEY = 'facevote_pending_offline_votes_v2';
 const RESULTS_STORAGE_KEY = 'facevote_local_results_v1';
 const LAST_SYNC_KEY = 'facevote_last_sync_timestamp';
+const THRESHOLD_STORAGE_KEY = 'facevote_match_threshold';
 
 export interface OfflinePreparationResult {
   candidates: number;
@@ -20,6 +21,28 @@ export interface OfflineVoteRecord {
   candidateName: string;
   timestamp: string;
   synced: boolean;
+  // Set only when the vote cannot be cast on the server and is waiting
+  // for an officer to review it (see syncPendingVotesToServer).
+  status?: 'pending' | 'needs_officer_review';
+  reviewReason?: string;
+  // A single-use ballot token, if the check-in that produced this vote
+  // supplied one. Tokens are never invented here: without one the vote
+  // cannot be cast on the server and stays pending for officer review.
+  ballotToken?: string;
+}
+
+// Every cached JSON array is parsed through this guard: a stored value
+// that is not an array ("null", 123, {}, a truncated string) returns []
+// instead of throwing or handing a non-array to callers that .find/.map
+// over it.
+function parseStoredArray<T>(raw: string | null): T[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -76,10 +99,7 @@ class OfflineStorageService {
    */
   public getLocalVoters(): Voter[] {
     try {
-      const data = localStorage.getItem(VOTERS_STORAGE_KEY);
-      if (data) {
-        return JSON.parse(data);
-      }
+      return parseStoredArray<Voter>(localStorage.getItem(VOTERS_STORAGE_KEY));
     } catch (err) {
       console.warn('Error reading local voters:', err);
     }
@@ -105,14 +125,56 @@ class OfflineStorageService {
   }
 
   /**
+   * The officer-configured match threshold, as last fetched from
+   * /api/config and stored locally (see saveThresholdLocally). Offline
+   * matching uses this stored value — never a hardcoded 0.82 — so the
+   * officer's threshold is what the offline check enforces.
+   */
+  public saveThresholdLocally(threshold: number): void {
+    if (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold < 0.1 || threshold > 0.99) {
+      return;
+    }
+    try {
+      localStorage.setItem(THRESHOLD_STORAGE_KEY, String(threshold));
+    } catch {}
+  }
+
+  public getStoredThreshold(): number | null {
+    try {
+      const raw = localStorage.getItem(THRESHOLD_STORAGE_KEY);
+      if (raw === null) return null;
+      const n = Number(raw);
+      return Number.isFinite(n) && n >= 0.1 && n <= 0.99 ? n : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Performs strictly mathematical 128-D Biometric Matching against locally cached voters.
    * NEVER falls back to a random person or first voter.
    * If similarity is below threshold, returns match: false.
+   * The threshold is the officer-configured one: the value passed by the
+   * caller (fetched from /api/config), else the stored threshold from a
+   * previous online sync. There is no hardcoded 0.82 fallback — if no
+   * officer threshold is known at all, matching refuses with
+   * 'no_threshold_configured' rather than silently judging faces
+   * against a guessed number.
+   * Voters who are pending/rejected, or who have already voted, are
+   * refused (match: false) even when the face matches — the offline
+   * check enforces the same eligibility rules as the backends.
    */
   public matchLocalVoter(
     probeEmbedding: number[],
-    threshold = 0.78
+    threshold?: number
   ): { match: boolean; voter: Voter | null; similarity: number; distance: number; reason?: string } {
+    const effectiveThreshold =
+      typeof threshold === 'number' && Number.isFinite(threshold) && threshold >= 0.1 && threshold <= 0.99
+        ? threshold
+        : this.getStoredThreshold();
+    if (effectiveThreshold === null) {
+      return { match: false, voter: null, similarity: 0, distance: 999, reason: 'no_threshold_configured' };
+    }
     const voters = this.getLocalVoters();
 
     if (!Array.isArray(probeEmbedding) || probeEmbedding.length !== 128) {
@@ -150,8 +212,8 @@ class OfflineStorageService {
     // identification is not trustworthy enough to hand out a ballot.
     if (
       bestVoter !== null &&
-      maxSimilarity >= threshold &&
-      secondSimilarity >= threshold &&
+      maxSimilarity >= effectiveThreshold &&
+      secondSimilarity >= effectiveThreshold &&
       maxSimilarity - secondSimilarity < 0.03
     ) {
       return {
@@ -163,10 +225,46 @@ class OfflineStorageService {
       };
     }
 
-    // Strict biometric verification: must meet threshold (default 0.78 cosine / <= 0.60 euclidean)
-    const isStrictMatch = bestVoter !== null && maxSimilarity >= threshold;
+    // Strict biometric verification: must meet the officer threshold.
+    const isStrictMatch = bestVoter !== null && maxSimilarity >= effectiveThreshold;
 
     if (isStrictMatch && bestVoter) {
+      if (bestVoter.has_voted) {
+        return {
+          match: false,
+          voter: null,
+          similarity: Number(maxSimilarity.toFixed(4)),
+          distance: Number(minDistance.toFixed(4)),
+          reason: 'already_voted',
+        };
+      }
+      if (bestVoter.approval_status === 'pending') {
+        return {
+          match: false,
+          voter: null,
+          similarity: Number(maxSimilarity.toFixed(4)),
+          distance: Number(minDistance.toFixed(4)),
+          reason: 'pending_approval',
+        };
+      }
+      if (bestVoter.approval_status === 'rejected') {
+        return {
+          match: false,
+          voter: null,
+          similarity: Number(maxSimilarity.toFixed(4)),
+          distance: Number(minDistance.toFixed(4)),
+          reason: 'registration_rejected',
+        };
+      }
+      if (bestVoter.approval_status !== 'approved') {
+        return {
+          match: false,
+          voter: null,
+          similarity: Number(maxSimilarity.toFixed(4)),
+          distance: Number(minDistance.toFixed(4)),
+          reason: 'not_approved',
+        };
+      }
       return {
         match: true,
         voter: bestVoter,
@@ -200,10 +298,7 @@ class OfflineStorageService {
    */
   public getLocalCandidates(): Candidate[] {
     try {
-      const data = localStorage.getItem(CANDIDATES_STORAGE_KEY);
-      if (data) {
-        return JSON.parse(data);
-      }
+      return parseStoredArray<Candidate>(localStorage.getItem(CANDIDATES_STORAGE_KEY));
     } catch (err) {
       console.warn('Error reading local candidates:', err);
     }
@@ -225,7 +320,11 @@ class OfflineStorageService {
   public getLocalResults(): PublicElectionResults | null {
     try {
       const data = localStorage.getItem(RESULTS_STORAGE_KEY);
-      return data ? (JSON.parse(data) as PublicElectionResults) : null;
+      if (!data) return null;
+      const parsed = JSON.parse(data);
+      // Must be a results object, not a bare value or an array.
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      return parsed as PublicElectionResults;
     } catch (err) {
       console.warn('Error reading local results:', err);
       return null;
@@ -254,10 +353,16 @@ class OfflineStorageService {
     let voters = this.getLocalVoters().length;
     let registryAuthorized = false;
 
-    const [candidatesResult, votersResult] = await Promise.allSettled([
+    const [candidatesResult, votersResult, configResult] = await Promise.allSettled([
       fetch('/api/candidates'),
       fetch('/api/voters', { headers: { ...adminHeaders() } }),
+      fetch('/api/config'),
     ]);
+
+    if (configResult.status === 'fulfilled' && configResult.value.ok) {
+      const data = await configResult.value.json().catch(() => null);
+      if (data && typeof data.threshold === 'number') this.saveThresholdLocally(data.threshold);
+    }
 
     if (candidatesResult.status === 'fulfilled' && candidatesResult.value.ok) {
       const data = await candidatesResult.value.json().catch(() => null);
@@ -306,15 +411,27 @@ class OfflineStorageService {
   }
 
   /**
-   * Records an offline ballot securely in local storage audit ledger.
+   * Records an offline ballot in the local pending queue. This vote is
+   * NOT counted anywhere yet: it is not in the local backend results
+   * and it is not on the server. So the voter is deliberately NOT
+   * marked has_voted here — marking them voted would pretend the ballot
+   * was counted when it may never be, and would block the voter from
+   * voting again while the queued ballot still awaits officer review.
+   * (The online path in BallotView marks the voter voted only after a
+   * successful cast, i.e. once the vote IS counted — that behaviour is
+   * untouched: a vote already counted in local results stays counted.)
+   * One pending offline vote per voter — a second attempt returns the
+   * existing queued record instead of queueing a duplicate.
    */
-  public recordOfflineVote(voterId: number, candidateName: string): OfflineVoteRecord {
+  public recordOfflineVote(voterId: number, candidateName: string, ballotToken?: string): OfflineVoteRecord {
     const newVote: OfflineVoteRecord = {
       id: 'offline-' + Date.now() + '-' + Math.random().toString(36).substring(2, 7),
       voterId,
       candidateName,
       timestamp: new Date().toISOString(),
       synced: false,
+      status: 'pending',
+      ...(typeof ballotToken === 'string' && ballotToken.length > 0 ? { ballotToken } : {}),
     };
 
     try {
@@ -325,7 +442,6 @@ class OfflineStorageService {
       }
       votes.push(newVote);
       localStorage.setItem(OFFLINE_VOTES_KEY, JSON.stringify(votes));
-      this.markVoterAsVotedLocally(voterId);
     } catch (err) {
       console.warn('Error recording offline vote:', err);
     }
@@ -338,10 +454,12 @@ class OfflineStorageService {
    */
   public getPendingOfflineVotes(): OfflineVoteRecord[] {
     try {
-      const data = localStorage.getItem(OFFLINE_VOTES_KEY);
-      if (data) {
-        return JSON.parse(data);
-      }
+      const parsed = parseStoredArray<OfflineVoteRecord>(localStorage.getItem(OFFLINE_VOTES_KEY));
+      // Drop malformed queue entries (nulls, non-objects) rather than
+      // letting them crash callers that read .voterId/.candidateName.
+      return parsed.filter(
+        (v) => v !== null && typeof v === 'object' && typeof v.voterId === 'number' && typeof v.candidateName === 'string'
+      );
     } catch (err) {
       console.warn('Error reading offline votes:', err);
     }
@@ -350,18 +468,46 @@ class OfflineStorageService {
 
   /**
    * Synchronizes pending offline votes to the backend server.
+   *
+   * Honest limit: a server cast requires a valid single-use ballot
+   * token from a live biometric check-in, and the offline queue does
+   * not (and must not) invent one. So this method attempts a server
+   * cast ONLY for a queued vote that actually carries a ballot token.
+   * A vote with no token is NEVER posted — posting it would fail with
+   * 401 every time and loop forever as an error. Instead it is left
+   * pending with status 'needs_officer_review' and a clear reason, so
+   * an officer can review and re-cast it properly. It is not counted
+   * as an error and not dropped.
    */
-  public async syncPendingVotesToServer(): Promise<{ syncedCount: number; errors: number }> {
+  public async syncPendingVotesToServer(): Promise<{ syncedCount: number; errors: number; pendingReview: number }> {
     const pending = this.getPendingOfflineVotes();
     if (pending.length === 0) {
-      return { syncedCount: 0, errors: 0 };
+      return { syncedCount: 0, errors: 0, pendingReview: 0 };
     }
 
     let syncedCount = 0;
     let errors = 0;
+    let pendingReview = 0;
     const remainingVotes: OfflineVoteRecord[] = [];
 
     for (const vote of pending) {
+      if (!vote.ballotToken) {
+        // No token to present: cannot cast, do not POST, do not count
+        // as a failure. Keep for officer review.
+        pendingReview++;
+        remainingVotes.push({
+          ...vote,
+          status: 'needs_officer_review',
+          reviewReason: 'needs_officer_review',
+        });
+        continue;
+      }
+
+      const token = vote.ballotToken;
+      // Single-use: never retry a token, and never store it after the
+      // attempt — the server burns it whether the cast succeeds or not.
+      const attempt = { ...vote };
+      delete attempt.ballotToken;
       try {
         const res = await fetch('/api/ballots/cast', {
           method: 'POST',
@@ -369,19 +515,28 @@ class OfflineStorageService {
           body: JSON.stringify({
             voterId: vote.voterId,
             candidateName: vote.candidateName,
+            ballotToken: token,
           }),
         });
 
         if (res.ok) {
           syncedCount++;
         } else {
-          // Any server rejection (already voted, missing ballot token,
-          // not approved) keeps the vote in the pending queue and counts
-          // as an error for officer review — it is never silently dropped.
+          // Server rejected this ballot (bad/expired token, already
+          // voted, not approved). The token is spent; do not loop it
+          // as a failure — keep it for officer review.
           errors++;
-          remainingVotes.push(vote);
+          pendingReview++;
+          remainingVotes.push({
+            ...attempt,
+            status: 'needs_officer_review',
+            reviewReason: 'server_rejected',
+          });
         }
       } catch {
+        // Network unreachable: the token was never presented, so keep
+        // the vote (with its token) to try again when online. This is
+        // a transport failure, not a review case.
         errors++;
         remainingVotes.push(vote);
       }
@@ -391,7 +546,7 @@ class OfflineStorageService {
       localStorage.setItem(OFFLINE_VOTES_KEY, JSON.stringify(remainingVotes));
     } catch {}
 
-    return { syncedCount, errors };
+    return { syncedCount, errors, pendingReview };
   }
 
   /**
@@ -399,10 +554,16 @@ class OfflineStorageService {
    */
   public async syncRegistryFromServer(): Promise<boolean> {
     try {
-      const [votersRes, candidatesRes] = await Promise.all([
+      const [votersRes, candidatesRes, configRes] = await Promise.all([
         fetch('/api/voters', { headers: { ...adminHeaders() } }),
         fetch('/api/candidates'),
+        fetch('/api/config'),
       ]);
+
+      if (configRes.ok) {
+        const cfg = await configRes.json().catch(() => null);
+        if (cfg && typeof cfg.threshold === 'number') this.saveThresholdLocally(cfg.threshold);
+      }
 
       if (votersRes.ok) {
         const vData = await votersRes.json();

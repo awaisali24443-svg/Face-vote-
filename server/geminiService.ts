@@ -110,76 +110,49 @@ Output ONLY the structured JSON format adhering to the schema.`;
       const responseText = response.text || '';
       const parsed = JSON.parse(responseText);
 
+      // Never invent candidate identity: if the model did not return the
+      // required fields, this is an extraction failure, not a candidate.
+      if (!parsed.name || !parsed.party || !parsed.sign_name) {
+        throw new Error('Gemini returned incomplete candidate data (missing name, party, or electoral symbol).');
+      }
+
       // Validate sign_icon
-      let finalSignIcon = parsed.sign_icon?.toLowerCase() || 'scale';
+      let finalSignIcon = (parsed.sign_icon || '').toLowerCase();
       const validIconIds = KNOWN_SYMBOLS.map((s) => s.id);
       if (!validIconIds.includes(finalSignIcon)) {
         // match keywords
         const matched = KNOWN_SYMBOLS.find((s) =>
           s.keywords.some((k) => (parsed.sign_name || '').toLowerCase().includes(k) || finalSignIcon.includes(k))
         );
-        finalSignIcon = matched ? matched.id : 'scale';
+        if (!matched) {
+          throw new Error('Gemini returned an unrecognised electoral symbol.');
+        }
+        finalSignIcon = matched.id;
       }
 
       return {
-        name: parsed.name || 'Nominated Candidate',
-        nameUrdu: parsed.nameUrdu,
-        party: parsed.party || 'Independent Candidate (آزاد امیدوار)',
-        partyUrdu: parsed.partyUrdu,
-        sign_name: parsed.sign_name || 'Scale of Justice (ترازو)',
+        name: parsed.name,
+        nameUrdu: parsed.nameUrdu || undefined,
+        party: parsed.party,
+        partyUrdu: parsed.partyUrdu || undefined,
+        sign_name: parsed.sign_name,
         sign_icon: finalSignIcon,
-        tagline: parsed.tagline || 'Dedicated service for constituency advancement and youth empowerment.',
-        taglineUrdu: parsed.taglineUrdu,
-        summary: parsed.summary || 'Candidate details extracted from election poster via Gemini AI Vision.',
+        tagline: parsed.tagline || '',
+        taglineUrdu: parsed.taglineUrdu || undefined,
+        summary: parsed.summary || '',
         confidence: 0.96,
       };
     } catch (err) {
-      console.error('Gemini vision candidate extraction error, falling back to smart heuristic:', err);
+      console.error('Gemini vision candidate extraction error:', err);
+      // No fabricated fallback: a failed extraction is an error, never an
+      // invented candidate. The API route turns this into a 500.
+      throw err instanceof Error ? err : new Error('Failed to extract candidate from image.');
     }
   }
 
-  // Smart Heuristic Fallback when GEMINI_API_KEY is not configured or network unavailable
-  const fallbackCandidates = [
-    {
-      name: 'Syed Hamza Bukhari',
-      nameUrdu: 'سید حمزہ بخاری',
-      party: 'Insaf Citizen Movement (آئی سی ایم)',
-      partyUrdu: 'انصاف سٹیزن موومنٹ',
-      sign_name: 'Eagle of Iqbal (شاہین)',
-      sign_icon: 'eagle',
-      tagline: 'Constituency digital reforms, clean water infrastructure, and civic transparent governance.',
-      taglineUrdu: 'حلقے میں ڈیجیٹل اصلاحات، پینے کا صاف پانی اور شفاف عوامی گورننس۔',
-      summary: 'Candidate portrait recognized with Eagle electoral insignia.',
-    },
-    {
-      name: 'Chaudhry Daniyal Gujjar',
-      nameUrdu: 'چوہدری دانیال گجر',
-      party: 'National Progressive Party (قومی ترقی پارٹی)',
-      partyUrdu: 'قومی ترقی پسند پارٹی',
-      sign_name: 'Scale of Justice (ترازو)',
-      sign_icon: 'scale',
-      tagline: 'Equal industrial opportunities, legal protection for small farmers, and health dispensaries.',
-      taglineUrdu: 'صنعتی مواقع، چھوٹے کاشتکاروں کا قانونی تحفظ اور دیہی بنیادی صحت مراکز۔',
-      summary: 'Election nomination form identified with Scale of Justice symbol.',
-    },
-    {
-      name: 'Dr. Maryam Khurram',
-      nameUrdu: 'ڈاکٹر مریم خرم',
-      party: 'Awami Welfare Front (عوامی ویلفیئر فرنٹ)',
-      partyUrdu: 'عوامی ویلفیئر فرنٹ',
-      sign_name: 'Rising Sun (سورج)',
-      sign_icon: 'sun',
-      tagline: 'Maternal health clinics, solar electricity microgrids, and women vocational hubs.',
-      taglineUrdu: 'زچہ و بچہ صحت مراکز، شمسی توانائی کے مائیکرو گرڈز اور خواتین کے فنی تربیتی ادارے',
-      summary: 'Campaign banner processed with Rising Sun electoral mark.',
-    },
-  ];
-
-  const pick = fallbackCandidates[Math.floor(Math.random() * fallbackCandidates.length)];
-  return {
-    ...pick,
-    confidence: 0.88,
-  };
+  // Gemini is not configured: never invent a candidate. The API route
+  // turns this into a 500.
+  throw new Error('GEMINI_API_KEY is not configured; candidate extraction from image is unavailable.');
 }
 
 export interface ExtractedCNICData {
@@ -224,8 +197,8 @@ Carefully extract the real text printed on the card:
 7. Date of Issue / Expiry if visible.
 8. District / City: Extract the district or city from the address or CNIC prefix.
 9. Province: Determine province from first digit of CNIC (1=KPK, 2=GB/FATA, 3=Punjab, 4=Sindh, 5=Balochistan, 6=Islamabad, 7=AJK).
-10. Constituency: Estimate National Assembly constituency (e.g., NA-127, NA-53, etc.).
-11. Electoral Block Code: 9 digit block code if present or estimate based on district.
+10. Constituency: National Assembly constituency (e.g., NA-127) ONLY if printed or legible on the card; otherwise leave it empty. Do NOT guess or estimate.
+11. Electoral Block Code: 9 digit block code ONLY if present on the card; otherwise leave it empty. Do NOT guess or estimate.
 
 Output ONLY a JSON object conforming to the schema. If any field is not legible or not found on the card, leave it as an empty string (""). DO NOT invent fake data.`;
 
@@ -280,8 +253,10 @@ Output ONLY a JSON object conforming to the schema. If any field is not legible 
           ? parseInt(rawDigits[12], 10) % 2 === 1
             ? 'Male'
             : 'Female'
-          : 'Male';
+          : undefined;
 
+      // Only return fields actually parsed from the card — never fill in
+      // hardcoded province/district/constituency/block/family-tree values.
       return {
         cnic: formattedCnic,
         name: parsed.name || '',
@@ -289,12 +264,12 @@ Output ONLY a JSON object conforming to the schema. If any field is not legible 
         fatherOrHusbandName: parsed.fatherOrHusbandName || '',
         gender: gen,
         dob: parsed.dob || '',
-        province: parsed.province || 'Punjab',
-        district: parsed.district || 'Lahore',
-        constituency: parsed.constituency || 'NA-127 (Lahore-XI)',
-        pollingStation: 'Govt. Model High School, Booth #01',
-        electoralBlockCode: parsed.electoralBlockCode || '142090104',
-        familyTreeNo: parsed.familyTreeNo || 'FT-948271',
+        province: parsed.province || '',
+        district: parsed.district || '',
+        constituency: parsed.constituency || '',
+        pollingStation: parsed.pollingStation || '',
+        electoralBlockCode: parsed.electoralBlockCode || '',
+        familyTreeNo: parsed.familyTreeNo || '',
         isValid13Digit: rawDigits.length === 13,
       };
     } catch (err) {
@@ -302,19 +277,12 @@ Output ONLY a JSON object conforming to the schema. If any field is not legible 
     }
   }
 
-  // If Gemini is not configured or fails, return empty structure so UI doesn't force a single fake hardcoded identity
-  return {
-    cnic: '',
-    name: '',
-    fatherOrHusbandName: '',
-    gender: 'Male',
-    dob: '',
-    province: 'Punjab',
-    district: 'Lahore (NA-127)',
-    constituency: 'NA-127 (Lahore-XI)',
-    pollingStation: 'Govt. Model High School, Booth #01',
-    electoralBlockCode: '142090104',
-    familyTreeNo: 'FT-948271',
-    isValid13Digit: false,
-  };
+  // If Gemini is not configured or extraction fails, this is an error — never
+  // return hardcoded province/district/constituency/block/family-tree values
+  // as if they were extracted. The API route turns this into a 500.
+  throw new Error(
+    ai
+      ? 'CNIC extraction failed.'
+      : 'GEMINI_API_KEY is not configured; CNIC extraction from image is unavailable.'
+  );
 }

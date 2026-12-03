@@ -1,7 +1,7 @@
 import initSqlJs, { type Database } from 'sql.js';
 import fs from 'fs';
 import path from 'path';
-import { createHash } from 'crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import { PORTRAIT_1, PORTRAIT_2, PORTRAIT_3, PORTRAIT_4, PORTRAIT_5 } from '../src/services/candidatePhotos';
 
 const DB_DIR = path.resolve(process.cwd(), 'data');
@@ -79,6 +79,8 @@ export interface PublicElectionResults {
   totalVotesCast: number;
   totalRegistered: number;
   turnoutPercentage: number;
+  /** Ballots whose choice matches no candidate on the ballot paper (orphans). */
+  unmatchedVotes: number;
   candidates: PublicCandidateResult[];
   lastUpdated: string;
 }
@@ -195,8 +197,27 @@ export async function getDb(): Promise<Database> {
       try {
         const fileBuffer = fs.readFileSync(DB_FILE);
         dbInstance = new SQL.Database(fileBuffer);
+        // Probe the file: sql.js may accept a corrupt header lazily, so a
+        // query is the real test that the database is readable.
+        dbInstance.exec(`SELECT name FROM sqlite_master LIMIT 1`);
       } catch (err) {
-        console.error('Failed to load existing SQLite database file, initializing fresh:', err);
+        // Never silently wipe a corrupt database: preserve it for forensic
+        // recovery and only then start fresh.
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const corruptPath = `${DB_FILE}.corrupt-${stamp}`;
+        try {
+          fs.renameSync(DB_FILE, corruptPath);
+          console.error(
+            `Failed to load existing SQLite database file; preserved corrupt file at ${corruptPath} and starting fresh:`,
+            err
+          );
+        } catch (renameErr) {
+          console.error(
+            'Failed to load existing SQLite database file and could not preserve it; starting fresh (data may be lost):',
+            err,
+            renameErr
+          );
+        }
         dbInstance = new SQL.Database();
       }
     } else {
@@ -381,10 +402,35 @@ export async function getDb(): Promise<Database> {
       ['subtitle', 'Constituency NA-127 (Lahore-XI) // Biometric Polling Station #42'],
       ['isBallotLocked', '0'],
       ['autoApprove', '1'],
-      ['adminPin', '2026'],
     ];
     for (const [key, val] of configKeys) {
       dbInstance.run(`INSERT OR IGNORE INTO election_config (key, value) VALUES (?, ?)`, [key, val]);
+    }
+
+    // PIN storage: the officer PIN is NEVER stored in plaintext. It lives as
+    // a salted SHA-256 hash (adminPinHash + adminPinSalt). A legacy database
+    // that still has a plaintext 'adminPin' key is migrated here: the
+    // existing value — whether the default 2026 or an officer-changed PIN —
+    // is hashed with a fresh random salt and the plaintext key is deleted,
+    // so an officer-changed PIN survives the migration unchanged.
+    // A fresh install with no PIN at all seeds the default PIN 2026 as a hash.
+    const legacyPinRes = dbInstance.exec(`SELECT value FROM election_config WHERE key = 'adminPin'`);
+    const hashRes = dbInstance.exec(`SELECT value FROM election_config WHERE key = 'adminPinHash'`);
+    const hasHash = hashRes.length > 0 && hashRes[0].values.length > 0;
+    if (legacyPinRes.length > 0 && legacyPinRes[0].values.length > 0) {
+      const legacyPin = legacyPinRes[0].values[0][0] as string;
+      const salt = randomBytes(16).toString('hex');
+      dbInstance.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('adminPinHash', ?)`, [
+        hashAdminPin(legacyPin, salt),
+      ]);
+      dbInstance.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('adminPinSalt', ?)`, [salt]);
+      dbInstance.run(`DELETE FROM election_config WHERE key = 'adminPin'`);
+    } else if (!hasHash) {
+      const salt = randomBytes(16).toString('hex');
+      dbInstance.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('adminPinHash', ?)`, [
+        hashAdminPin('2026', salt),
+      ]);
+      dbInstance.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('adminPinSalt', ?)`, [salt]);
     }
 
     // One-time migration: the approval step was removed, so approve every
@@ -418,13 +464,63 @@ export async function getDb(): Promise<Database> {
 
 export function persistDb(): void {
   if (!dbInstance) return;
+  // Atomic persist: write to a temp file then rename, so a crash mid-write
+  // can never leave a half-written database in place of the good one.
+  const tmpFile = `${DB_FILE}.tmp-${process.pid}`;
   try {
     const data = dbInstance.export();
     const buffer = Buffer.from(data);
-    fs.writeFileSync(DB_FILE, buffer);
+    fs.writeFileSync(tmpFile, buffer);
+    fs.renameSync(tmpFile, DB_FILE);
   } catch (err) {
     console.error('Error persisting database to disk:', err);
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {}
   }
+}
+
+// Salted SHA-256 hash of the officer PIN. The salt is stored alongside the
+// hash in election_config (adminPinSalt); the plaintext PIN is never stored.
+export function hashAdminPin(pin: string, salt: string): string {
+  return createHash('sha256').update(`${salt}:${pin}`).digest('hex');
+}
+
+/**
+ * Verify an officer PIN against the stored salted hash, using a
+ * timing-safe comparison. If the database still holds a legacy plaintext
+ * PIN (an install that predates hashing and was never booted through the
+ * startup migration), a successful verify migrates it to a salted hash
+ * on the spot and deletes the plaintext.
+ */
+export async function verifyAdminPin(pin: string): Promise<boolean> {
+  if (!pin) return false;
+  const db = await getDb();
+  const hash = await getConfigValue('adminPinHash');
+  const salt = await getConfigValue('adminPinSalt');
+  if (hash && salt) {
+    const given = Buffer.from(hashAdminPin(pin, salt));
+    const expected = Buffer.from(hash);
+    if (expected.length !== given.length) return false;
+    return timingSafeEqual(given, expected);
+  }
+  // Legacy plaintext fallback (startup migration normally handles this).
+  const legacy = await getConfigValue('adminPin');
+  if (!legacy) return false;
+  const given = Buffer.from(pin);
+  const expected = Buffer.from(legacy);
+  if (expected.length !== given.length) return false;
+  const ok = timingSafeEqual(given, expected);
+  if (ok) {
+    const newSalt = randomBytes(16).toString('hex');
+    db.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('adminPinHash', ?)`, [
+      hashAdminPin(pin, newSalt),
+    ]);
+    db.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('adminPinSalt', ?)`, [newSalt]);
+    db.run(`DELETE FROM election_config WHERE key = 'adminPin'`);
+    persistDb();
+  }
+  return ok;
 }
 
 // Cosine similarity between two float vectors
@@ -475,13 +571,32 @@ export async function getElectionConfig(): Promise<ElectionConfig> {
     }
   }
 
+  // The PIN is never returned — not the plaintext (legacy key, if one
+  // somehow still exists) and not the hash/salt either. Callers that need
+  // to check a PIN use verifyAdminPin(). The field stays in the type as
+  // an empty string so legacy callers that destructure it keep working.
   return {
     title: configMap['title'] || 'TECH EXPO 2026 GENERAL ELECTION',
     subtitle: configMap['subtitle'] || 'Official Biometric Polling Station #01',
     isBallotLocked: configMap['isBallotLocked'] === '1',
     autoApprove: configMap['autoApprove'] === '1',
-    adminPin: configMap['adminPin'] || '2026',
+    adminPin: '',
   };
+}
+
+/** Generic single-value access to the election_config table (e.g. the
+ *  face-match threshold, which must survive server restarts). */
+export async function getConfigValue(key: string): Promise<string | null> {
+  const db = await getDb();
+  const res = db.exec(`SELECT value FROM election_config WHERE key = ?`, [key]);
+  if (res.length && res[0].values.length) return res[0].values[0][0] as string;
+  return null;
+}
+
+export async function setConfigValue(key: string, value: string): Promise<void> {
+  const db = await getDb();
+  db.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES (?, ?)`, [key, value]);
+  persistDb();
 }
 
 export async function updateElectionConfig(updates: Partial<ElectionConfig>): Promise<ElectionConfig> {
@@ -499,7 +614,14 @@ export async function updateElectionConfig(updates: Partial<ElectionConfig>): Pr
     db.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('autoApprove', ?)`, [updates.autoApprove ? '1' : '0']);
   }
   if (updates.adminPin !== undefined) {
-    db.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('adminPin', ?)`, [updates.adminPin.trim()]);
+    // Never store the PIN in plaintext: salted SHA-256 hash only, and drop
+    // any legacy plaintext key so it cannot linger beside the hash.
+    const salt = randomBytes(16).toString('hex');
+    db.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('adminPinHash', ?)`, [
+      hashAdminPin(updates.adminPin.trim(), salt),
+    ]);
+    db.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('adminPinSalt', ?)`, [salt]);
+    db.run(`DELETE FROM election_config WHERE key = 'adminPin'`);
   }
 
   persistDb();
@@ -535,8 +657,21 @@ export async function enrollVoter(
   }
 ): Promise<VoterRecord> {
   const db = await getDb();
+
+  // A locked ballot paper takes no new enrolments.
+  const lockConfig = await getElectionConfig();
+  if (lockConfig.isBallotLocked) {
+    const lockErr: any = new Error('Electoral ballot paper is locked — voter enrolment is disabled until an officer unlocks it');
+    lockErr.status = 403;
+    throw lockErr;
+  }
+
   const enrolledAt = new Date().toISOString();
   const embeddingJson = JSON.stringify(embedding);
+  // CNIC is stored digits-only: the unique index is then effective on the
+  // normalised value, so '35202-1234567-1' and '3520212345671' cannot both
+  // be registered as different voters.
+  const normalisedCnic = cnic ? cnic.replace(/\D/g, '') : null;
 
   // Registration IS the approval: enrollment requires the officer's admin
   // PIN, so a newly registered voter is approved immediately and can vote
@@ -544,32 +679,45 @@ export async function enrollVoter(
   const initialStatus: 'approved' = 'approved';
   const approvedAt = enrolledAt;
 
-  db.run(
-    `INSERT INTO voters (
+  try {
+    db.run(
+      `INSERT INTO voters (
       name, cnic, father_name, gender, dob, province, district,
       constituency, polling_station, electoral_block_code, family_tree_no,
       nadra_verified, embedding, photo, approval_status, has_voted, enrolled_at, approved_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-    [
-      name.trim(),
-      cnic ? cnic.trim() : null,
-      options?.father_name || null,
-      options?.gender || null,
-      options?.dob || null,
-      options?.province || null,
-      options?.district || null,
-      options?.constituency || null,
-      options?.polling_station || null,
-      options?.electoral_block_code || null,
-      options?.family_tree_no || null,
-      options?.nadra_verified !== undefined ? (options.nadra_verified ? 1 : 0) : 0,
-      embeddingJson,
-      photo || null,
-      initialStatus,
-      enrolledAt,
-      approvedAt,
-    ]
-  );
+      [
+        name.trim(),
+        normalisedCnic,
+        options?.father_name || null,
+        options?.gender || null,
+        options?.dob || null,
+        options?.province || null,
+        options?.district || null,
+        options?.constituency || null,
+        options?.polling_station || null,
+        options?.electoral_block_code || null,
+        options?.family_tree_no || null,
+        options?.nadra_verified !== undefined ? (options.nadra_verified ? 1 : 0) : 0,
+        embeddingJson,
+        photo || null,
+        initialStatus,
+        enrolledAt,
+        approvedAt,
+      ]
+    );
+  } catch (err: any) {
+    // A concurrent enrolment can pass the API-level duplicate check and
+    // still hit the unique index — that is a conflict (409), not a 500.
+    if (typeof err?.message === 'string' && err.message.includes('UNIQUE constraint failed')) {
+      const dupErr: any = new Error(
+        `CNIC ${normalisedCnic || cnic} is already registered. Duplicate registration blocked.`
+      );
+      dupErr.status = 409;
+      throw dupErr;
+    }
+    throw err;
+  }
 
   const res = db.exec(`SELECT last_insert_rowid() as id`);
   const id = res[0].values[0][0] as number;
@@ -580,7 +728,7 @@ export async function enrollVoter(
   return {
     id,
     name: name.trim(),
-    cnic: cnic ? cnic.trim() : undefined,
+    cnic: normalisedCnic || undefined,
     father_name: options?.father_name,
     gender: options?.gender,
     dob: options?.dob,
@@ -653,9 +801,17 @@ export async function bulkApprovePending(): Promise<{ approvedCount: number }> {
 
 export async function deleteVoter(id: number): Promise<void> {
   const db = await getDb();
-  const exists = db.exec(`SELECT id FROM voters WHERE id = ?`, [id]);
+  const exists = db.exec(`SELECT id, has_voted FROM voters WHERE id = ?`, [id]);
   if (!exists.length || !exists[0].values || !exists[0].values.length) {
     throw new Error(`Voter with ID #${id} not found in database`);
+  }
+  // Ballots are anonymous, so a voted voter's ballot cannot be removed with
+  // them — deleting the voter would leave their ballot counted with no
+  // voter behind it. Block the delete instead.
+  if (Boolean(exists[0].values[0][1])) {
+    throw new Error(
+      `Voter #${id} has already voted and cannot be deleted — their anonymous ballot stays counted in the results`
+    );
   }
   db.run(`DELETE FROM voters WHERE id = ?`, [id]);
   persistDb();
@@ -778,11 +934,11 @@ export async function matchVoterByImageOrEmbedding(
   image?: string,
   embedding?: number[],
   threshold = 0.78
-): Promise<{ voter: VoterRecord | null; similarity: number; distance: number; match: boolean }> {
+): Promise<{ voter: VoterRecord | null; similarity: number; distance: number; match: boolean; ambiguous?: boolean }> {
   const voters = await getAllVoters();
 
   if (voters.length === 0) {
-    return { voter: null, similarity: 0, distance: 999, match: false };
+    return { voter: null, similarity: 0, distance: 999, match: false, ambiguous: false };
   }
 
   // 1. If valid 128-D vector is provided, check vector similarity
@@ -796,16 +952,16 @@ export async function matchVoterByImageOrEmbedding(
       result.secondSimilarity >= threshold &&
       result.similarity - result.secondSimilarity < 0.03
     ) {
-      return { voter: null, similarity: result.similarity, distance: result.distance, match: false };
+      return { voter: null, similarity: result.similarity, distance: result.distance, match: false, ambiguous: true };
     }
-    return result;
+    return { ...result, ambiguous: false };
   }
 
   // REMOVED: photo-string matching. Comparing the submitted image string with
   // a stored photo granted a 0.99 "match" to anyone who knew the photo URL —
   // and voter photo URLs were publicly listed. Matching is embedding-only.
 
-  return { voter: null, similarity: 0, distance: 999, match: false };
+  return { voter: null, similarity: 0, distance: 999, match: false, ambiguous: false };
 }
 
 // ==========================================
@@ -844,18 +1000,64 @@ export async function saveCandidate(candidate: CandidateRecord): Promise<Candida
     throw new Error('Electoral ballot paper is locked for election security. Unlock in Admin Dashboard to modify candidates.');
   }
 
+  const name = candidate.name.trim();
+  // A caller-supplied id must not silently overwrite a DIFFERENT candidate,
+  // and a name must not be duplicated under a second id. Same id + same
+  // name is a legitimate edit of that candidate.
+  const byId = db.exec(`SELECT name FROM candidates WHERE id = ?`, [candidate.id]);
+  if (byId.length && byId[0].values.length) {
+    const existingName = (byId[0].values[0][0] as string).trim();
+    if (existingName.toLowerCase() !== name.toLowerCase()) {
+      const err: any = new Error(
+        `Candidate id "${candidate.id}" already belongs to "${existingName}" — refusing to overwrite a different candidate`
+      );
+      err.status = 409;
+      throw err;
+    }
+  }
+  const byName = db.exec(`SELECT id FROM candidates WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))`, [name]);
+  if (byName.length && byName[0].values.length) {
+    const otherId = byName[0].values[0][0] as string;
+    if (otherId !== candidate.id) {
+      const err: any = new Error(`A candidate named "${name}" already exists (id "${otherId}")`);
+      err.status = 409;
+      throw err;
+    }
+  }
+
+  // INSERT … ON CONFLICT UPDATE: base_votes is never supplied by the
+  // caller, so it is always preserved on update (the old INSERT OR REPLACE
+  // silently reset it — and sign_image_url — to the supplied/default value
+  // on every edit). sign_image_url is preserved when not supplied.
   db.run(
-    `INSERT OR REPLACE INTO candidates (id, name, party, tagline, sign_name, sign_icon, photo_url, display_order, education, profession, age, hometown, experience)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO candidates (id, name, party, tagline, sign_name, sign_icon, sign_image_url, photo_url, display_order, base_votes, education, profession, age, hometown, experience)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       name = excluded.name,
+       party = excluded.party,
+       tagline = excluded.tagline,
+       sign_name = excluded.sign_name,
+       sign_icon = excluded.sign_icon,
+       sign_image_url = COALESCE(excluded.sign_image_url, candidates.sign_image_url),
+       photo_url = excluded.photo_url,
+       display_order = excluded.display_order,
+       base_votes = candidates.base_votes,
+       education = excluded.education,
+       profession = excluded.profession,
+       age = excluded.age,
+       hometown = excluded.hometown,
+       experience = excluded.experience`,
     [
       candidate.id,
-      candidate.name.trim(),
+      name,
       candidate.party.trim(),
       candidate.tagline.trim(),
       candidate.sign_name.trim(),
       candidate.sign_icon.trim(),
+      candidate.sign_image_url || null,
       candidate.photo_url || '',
       candidate.display_order || 0,
+      candidate.base_votes || 0,
       candidate.education?.trim() || null,
       candidate.profession?.trim() || null,
       candidate.age || null,
@@ -876,6 +1078,13 @@ export async function deleteCandidate(id: string): Promise<void> {
     throw new Error('Electoral ballot paper is locked. Unlock to modify candidates.');
   }
 
+  const exists = db.exec(`SELECT id FROM candidates WHERE id = ?`, [id]);
+  if (!exists.length || !exists[0].values || !exists[0].values.length) {
+    const err: any = new Error(`Candidate with id "${id}" not found`);
+    err.status = 404;
+    throw err;
+  }
+
   db.run(`DELETE FROM candidates WHERE id = ?`, [id]);
   persistDb();
 }
@@ -888,9 +1097,35 @@ export async function reorderCandidates(candidateIds: string[]): Promise<void> {
     throw new Error('Ballot paper is locked against alterations.');
   }
 
-  candidateIds.forEach((id, index) => {
-    db.run(`UPDATE candidates SET display_order = ? WHERE id = ?`, [index + 1, id]);
-  });
+  // Validate the whole list before touching any row: no duplicates, and
+  // every id must exist — otherwise a typo silently leaves a candidate
+  // un-ordered (or a stale id silently does nothing).
+  if (new Set(candidateIds).size !== candidateIds.length) {
+    throw new Error('candidateIds contains duplicate ids');
+  }
+  const existingRes = db.exec(`SELECT id FROM candidates`);
+  const existingIds = new Set<string>(
+    existingRes.length && existingRes[0].values ? existingRes[0].values.map((r) => r[0] as string) : []
+  );
+  const unknown = candidateIds.filter((id) => !existingIds.has(id));
+  if (unknown.length > 0) {
+    throw new Error(`Unknown candidate id(s): ${unknown.join(', ')}`);
+  }
+
+  // Reassign every order in one transaction so a failure cannot leave
+  // the ballot paper half-reordered.
+  db.run(`BEGIN TRANSACTION;`);
+  try {
+    candidateIds.forEach((id, index) => {
+      db.run(`UPDATE candidates SET display_order = ? WHERE id = ?`, [index + 1, id]);
+    });
+    db.run(`COMMIT;`);
+  } catch (txErr) {
+    try {
+      db.run(`ROLLBACK;`);
+    } catch {}
+    throw txErr;
+  }
 
   persistDb();
 }
@@ -898,8 +1133,22 @@ export async function reorderCandidates(candidateIds: string[]): Promise<void> {
 // ==========================================
 // BALLOT & VOTING OPERATIONS
 // ==========================================
-export async function castBallot(voterId: number, choice: string): Promise<BallotRecord> {
+/**
+ * Read-only ballot validation shared by the vote handler and castBallot:
+ * ballot unlocked, voter exists / approved / has not voted, and the choice
+ * is exactly one candidate on the ballot paper. Returns the matched
+ * candidate name. Throws on any failure. Runs no writes, so the vote
+ * handler can call it BEFORE consuming the single-use ballot token — a
+ * validation failure must not burn the token (the voter can fix the
+ * problem and retry with the same token).
+ */
+export async function prevalidateBallot(voterId: number, choice: string): Promise<string> {
   const db = await getDb();
+
+  const config = await getElectionConfig();
+  if (config.isBallotLocked) {
+    throw new Error('Electoral ballot paper is locked — voting is disabled until an officer unlocks it');
+  }
 
   // Verify voter exists, is approved, and hasn't voted
   const voterRes = db.exec(`SELECT id, has_voted, approval_status, name FROM voters WHERE id = ?`, [voterId]);
@@ -933,6 +1182,16 @@ export async function castBallot(voterId: number, choice: string): Promise<Ballo
   if (!matchedCandidate) {
     throw new Error('Invalid ballot choice: not a candidate on the ballot paper');
   }
+  return matchedCandidate;
+}
+
+export async function castBallot(voterId: number, choice: string): Promise<BallotRecord> {
+  const db = await getDb();
+
+  // Re-validate inside the writer: a pre-check in the handler is not
+  // enough, because the voter could have voted between the check and the
+  // write. prevalidateBallot is read-only, so calling it again is safe.
+  const matchedCandidate = await prevalidateBallot(voterId, choice);
 
   const castAt = new Date().toISOString();
   let ballotId = 0;
@@ -947,13 +1206,13 @@ export async function castBallot(voterId: number, choice: string): Promise<Ballo
     const ballotIdRes = db.exec(`SELECT last_insert_rowid() as id`);
     ballotId = ballotIdRes[0].values[0][0] as number;
 
-    // 2. Receipt = SHA-256 hash of the ballot record itself (not a random string)
+    // 2. Receipt = SHA-256 hash of the ballot record itself (not a random string).
+    // A failure here must fail the whole transaction — a ballot with no
+    // receipt is not a validly recorded vote.
     receiptHash = createHash('sha256')
       .update(`${ballotId}:${matchedCandidate}:${castAt}`)
       .digest('hex');
-    try {
-      db.run(`UPDATE ballots SET receipt_hash = ? WHERE id = ?`, [receiptHash, ballotId]);
-    } catch {}
+    db.run(`UPDATE ballots SET receipt_hash = ? WHERE id = ?`, [receiptHash, ballotId]);
 
     // 3. Mark voter as voted in the participation ledger
     db.run(`UPDATE voters SET has_voted = 1 WHERE id = ?`, [voterId]);
@@ -1015,6 +1274,10 @@ export async function getAdminStats(): Promise<{
   const totalVotedRes = db.exec(`SELECT COUNT(*) FROM voters WHERE has_voted = 1`);
   const totalVoted = (totalVotedRes[0]?.values[0]?.[0] as number) || 0;
 
+  // Turnout denominator (admin stats): totalVoted / totalApproved — voters
+  // marked as voted over APPROVED voters only. The public results use a
+  // different denominator (ballots cast / all registered voters); both are
+  // deliberate, see getPublicResults.
   const turnoutPercentage = totalApproved > 0 ? Number(((totalVoted / totalApproved) * 100).toFixed(1)) : 0;
 
   const ballotsRes = db.exec(`SELECT choice, COUNT(*) as count FROM ballots GROUP BY choice ORDER BY count DESC`);
@@ -1095,8 +1358,16 @@ export async function getPublicResults(): Promise<PublicElectionResults> {
     }
   }
 
+  // Count EVERY ballot exactly once: totalVotesCast is the row count of the
+  // ballots table, not the sum over candidates. The old code summed
+  // per-candidate matches, so a ballot whose choice matched no candidate
+  // (an orphan — e.g. a candidate deleted after voting) vanished from the
+  // total. Orphan ballots are now counted in unmatchedVotes.
+  const totalBallotsRes = db.exec(`SELECT COUNT(*) FROM ballots`);
+  const totalVotesCast = (totalBallotsRes[0]?.values[0]?.[0] as number) || 0;
+
   // Calculate votes for each candidate
-  let totalVotesCast = 0;
+  let matchedVotes = 0;
   const rawResults = candidates.map((cand) => {
     // Check if ballot choice matches candidate name or sign
     let dynamicVotes = 0;
@@ -1107,13 +1378,16 @@ export async function getPublicResults(): Promise<PublicElectionResults> {
     }
 
     const totalVotesForCand = dynamicVotes;
-    totalVotesCast += totalVotesForCand;
+    matchedVotes += totalVotesForCand;
 
     return {
       cand,
       votes: totalVotesForCand,
     };
   });
+
+  // Ballots matching no candidate on the current ballot paper.
+  const unmatchedVotes = totalVotesCast - matchedVotes;
 
   // Calculate percentages and leading candidate
   let maxVotes = -1;
@@ -1147,6 +1421,10 @@ export async function getPublicResults(): Promise<PublicElectionResults> {
   const totalEnrolledRes = db.exec(`SELECT COUNT(*) FROM voters`);
   const totalRegistered = (totalEnrolledRes[0]?.values[0]?.[0] as number) || 0;
 
+  // Turnout denominator (public results): totalVotesCast / totalRegistered
+  // — every ballot cast (including unmatched ones) over EVERY registered
+  // voter, not just approved ones. The admin stats use a different
+  // denominator (voters voted / approved voters); both are deliberate.
   const turnoutPercentage = totalRegistered > 0 ? Number(((totalVotesCast / totalRegistered) * 100).toFixed(1)) : 0;
 
   return {
@@ -1157,6 +1435,7 @@ export async function getPublicResults(): Promise<PublicElectionResults> {
     totalVotesCast,
     totalRegistered,
     turnoutPercentage,
+    unmatchedVotes,
     candidates: formattedCandidates,
     lastUpdated: new Date().toISOString(),
   };

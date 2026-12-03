@@ -12,6 +12,22 @@ async function startServer() {
   // API routes FIRST
   app.use('/api', apiRouter);
 
+  // Malformed JSON (or any other body-parser failure) must come back as
+  // JSON, not Express's default HTML error page.
+  app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err?.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+      res.status(400).json({ error: 'Malformed JSON in request body' });
+      return;
+    }
+    next(err);
+  });
+
+  // Unknown /api/* routes are a JSON 404 — never the SPA's HTML fallback,
+  // which used to answer them with a 200 and an HTML page.
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Unknown API endpoint' });
+  });
+
   // Serve compiled production assets if dist directory exists
   const distPath = path.resolve(process.cwd(), 'dist');
   const hasDist = fs.existsSync(path.join(distPath, 'index.html'));
