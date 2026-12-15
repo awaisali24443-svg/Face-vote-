@@ -93,7 +93,7 @@ export function installLocalApiInterceptor(): void {
       } catch {
         url = null;
       }
-      if (url && url.pathname.startsWith('/api/')) {
+      if (url && (url.pathname === '/api' || url.pathname.startsWith('/api/'))) {
         // Local handler failure is a local 500, NEVER a silent fall back
         // to a real network fetch: falling back used to send device-mode
         // requests (including the officer PIN header) to a server that
@@ -122,7 +122,7 @@ export function installLocalApiInterceptor(): void {
             try {
               body = JSON.parse(rawBody);
             } catch {
-              body = undefined;
+              return new Response(JSON.stringify({error:'Malformed JSON in request body'}),{status:400,headers:{'Content-Type':'application/json'}});
             }
           } else if (rawBody !== undefined && rawBody !== null && typeof rawBody === 'object') {
             body = rawBody;

@@ -210,9 +210,6 @@ export function calculateEyeMetrics(landmarks: any): { ear: number; leftEar: num
   return { ear, leftEar, rightEar };
 }
 
-export function calculateEAR(landmarks: any): number {
-  return calculateEyeMetrics(landmarks).ear;
-}
 
 /**
  * Validates whether the entire face (forehead, both eyes, nose, mouth, chin, jawline)
@@ -249,9 +246,7 @@ export function validateFullFaceInFrame(
   const vh = (videoEl as HTMLVideoElement).videoHeight || (videoEl as HTMLImageElement).naturalHeight || (videoEl as any).height || (landmarks.imageHeight || 480);
 
   // Check that face is centered in the sensor viewport
-  const centerFaceX = box.x + box.width * 0.5;
-  const centerFaceY = box.y + box.height * 0.5;
-  const inBounds = centerFaceX >= 0 && centerFaceX <= vw && centerFaceY >= 0 && centerFaceY <= vh && box.width >= 35 && box.height >= 35;
+  const inBounds = box.x >= 0 && box.y >= 0 && box.x+box.width <= vw && box.y+box.height <= vh && points.every(pt=>pt && pt.x>=0 && pt.x<=vw && pt.y>=0 && pt.y<=vh) && box.width >= 35 && box.height >= 35;
 
   const leftEyeCenter = {
     x: (points[36].x + points[39].x) * 0.5,
@@ -314,6 +309,7 @@ export function validateFullFaceInFrame(
  * Skips descriptor extraction for high FPS tracking and responsive liveness loops.
  */
 let activeLandmarkPromise: Promise<FastLandmarkResult> | null = null;
+let fallbackCounter = 0;
 
 export async function detectFastLandmarks(videoEl: HTMLVideoElement): Promise<FastLandmarkResult> {
   if (activeLandmarkPromise) {
@@ -335,7 +331,8 @@ export async function detectFastLandmarks(videoEl: HTMLVideoElement): Promise<Fa
         .withFaceLandmarks();
 
       // If initial high-speed pass found nothing, try the fallback detector for dim lighting / distances
-      if ((!detections || detections.length === 0) && tinyOptionsFallback) {
+      fallbackCounter += 1;
+      if ((!detections || detections.length === 0) && tinyOptionsFallback && fallbackCounter % 4 === 0) {
         try {
           detections = await faceapi
             .detectAllFaces(videoEl, tinyOptionsFallback)
@@ -413,12 +410,13 @@ export async function detectFastLandmarks(videoEl: HTMLVideoElement): Promise<Fa
         headTilt,
         fullFaceValidation,
       };
-    } finally {
-      activeLandmarkPromise = null;
+    } catch {
+      return { faceCount: 0, ear: 0, leftEar: 0, rightEar: 0 };
     }
   })();
-
-  return activeLandmarkPromise;
+  const p = activeLandmarkPromise;
+  p.then(()=>{ if(activeLandmarkPromise===p) activeLandmarkPromise=null; },()=>{ if(activeLandmarkPromise===p) activeLandmarkPromise=null; });
+  return p;
 }
 
 /**
@@ -592,61 +590,6 @@ export async function extractAveragedFaceDescriptor(
 
 /**
  * Legacy combined face detection (for backwards compatibility).
- */
-export async function detectFaces(videoEl: HTMLVideoElement): Promise<DetectionResult> {
-  await loadFaceApiModels();
-  const faceapi = window.faceapi;
-  if (!tinyOptionsAccurate) initOptions();
-
-  const detections = await faceapi
-    .detectAllFaces(videoEl, tinyOptionsAccurate || new faceapi.TinyFaceDetectorOptions({ inputSize: 320 }))
-    .withFaceLandmarks()
-    .withFaceDescriptors();
-
-  const faceCount = detections.length;
-
-  if (faceCount === 0) {
-    return { faceCount: 0, multipleFaces: false };
-  }
-
-  if (faceCount > 1) {
-    // Explicit multiple-faces signal: callers must not mistake this for a
-    // usable single-face result — no descriptor is returned.
-    return {
-      faceCount,
-      multipleFaces: true,
-      box: {
-        x: detections[0].detection.box.x,
-        y: detections[0].detection.box.y,
-        width: detections[0].detection.box.width,
-        height: detections[0].detection.box.height,
-      },
-    };
-  }
-
-  const primary = detections[0];
-  const ear = calculateEAR(primary.landmarks);
-  const descriptor = primary.descriptor;
-  const embedding = Array.from(descriptor) as number[];
-
-  return {
-    faceCount: 1,
-    multipleFaces: false,
-    descriptor,
-    embedding,
-    landmarks: primary.landmarks,
-    box: {
-      x: primary.detection.box.x,
-      y: primary.detection.box.y,
-      width: primary.detection.box.width,
-      height: primary.detection.box.height,
-    },
-    ear,
-  };
-}
-
-/**
- * Captures a video frame to a PNG base64 string for preview.
  */
 export function captureSnapshot(videoEl: HTMLVideoElement): string {
   const canvas = document.createElement('canvas');

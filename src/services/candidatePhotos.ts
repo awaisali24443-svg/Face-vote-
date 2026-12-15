@@ -32,4 +32,3 @@ export const CANDIDATE_PHOTOS: Record<string, string> = {
 };
 
 /** Quick-pick portraits offered in the candidate editor. */
-export const PRESET_PHOTOS: string[] = [PORTRAIT_3, PORTRAIT_2, PORTRAIT_8, PORTRAIT_4, PORTRAIT_6, PORTRAIT_1];

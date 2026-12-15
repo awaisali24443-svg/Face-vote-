@@ -113,7 +113,7 @@ export function parseCNICBarcodeData(rawText: string): ParsedCNIC {
   } else {
     // Check if raw digits contain a 13-digit sequence
     const digitsOnly = trimmed.replace(/\D/g, '');
-    if (digitsOnly.length >= 13) {
+    if (digitsOnly.length === 13) {
       const sub = digitsOnly.slice(0, 13);
       formattedCnic = `${sub.slice(0, 5)}-${sub.slice(5, 12)}-${sub.slice(12)}`;
       isValid13 = true;
@@ -136,10 +136,10 @@ export function parseCNICBarcodeData(rawText: string): ParsedCNIC {
         dob: json.dob || json.dateOfBirth || '',
         province: prov,
         district: dist,
-        constituency: json.constituency || 'NA-127 (Lahore-XI)',
-        pollingStation: json.pollingStation || 'Govt. Model High School, Booth #01',
-        electoralBlockCode: json.electoralBlockCode || '142090104',
-        familyTreeNo: json.familyTreeNo || 'FT-948271',
+        constituency: json.constituency || '',
+        pollingStation: json.pollingStation || '',
+        electoralBlockCode: json.electoralBlockCode || '',
+        familyTreeNo: json.familyTreeNo || '',
         rawText: trimmed,
         isValid13Digit: Boolean(c.replace(/\D/g, '').length === 13),
       };
@@ -194,21 +194,21 @@ export function parseCNICBarcodeData(rawText: string): ParsedCNIC {
     parsedGender = getGenderFromCNIC(formattedCnic);
   }
 
-  const prov = formattedCnic ? getProvinceFromCNIC(formattedCnic).province : 'Punjab';
-  const dist = formattedCnic ? getDistrictFromCNIC(formattedCnic) : 'Lahore (NA-127)';
+  const prov = formattedCnic ? getProvinceFromCNIC(formattedCnic).province : '';
+  const dist = formattedCnic ? getDistrictFromCNIC(formattedCnic) : '';
 
   return {
     cnic: formattedCnic,
     name: parsedName,
     fatherOrHusbandName: parsedFather,
     gender: parsedGender,
-    dob: parsedDob || '14-08-1992',
+    dob: parsedDob || '',
     province: prov,
     district: dist,
-    constituency: parsedConstituency || 'NA-127 (Lahore-XI)',
-    pollingStation: 'Govt. Comprehensive Girls/Boys High School, Booth #01',
-    electoralBlockCode: parsedBlock || '142090104',
-    familyTreeNo: 'FT-' + (formattedCnic.replace(/\D/g, '').slice(6, 12) || '829104'),
+    constituency: parsedConstituency || '',
+    pollingStation: '',
+    electoralBlockCode: parsedBlock || '',
+    familyTreeNo: '',
     rawText: trimmed,
     isValid13Digit: isValid13,
   };

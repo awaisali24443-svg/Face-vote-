@@ -28,7 +28,8 @@ import {
   localPut,
   localTransaction,
 } from './localDb';
-import { PORTRAIT_1, PORTRAIT_2, PORTRAIT_3, PORTRAIT_4, PORTRAIT_5, CANDIDATE_PHOTOS } from './candidatePhotos';
+// Candidate portraits are loaded lazily at seed time only, so ~264 KB of
+// base64 photos stay out of the initial kiosk bundle.
 
 export interface LocalApiResult {
   status: number;
@@ -52,11 +53,11 @@ const DEFAULT_PIN = '2026';
 const DEFAULT_THRESHOLD = 0.82;
 
 const DEFAULT_CANDIDATES = [
-  { id: 'cand-1', name: 'Barrister Muhammad Ali Khan', party: 'Pakistan Tehreek-e-Insaf (PTI)', tagline: 'Empowering youth, judicial transparency, anti-corruption reforms, and citizen digital governance.', sign_name: 'Cricket Bat (بلہ)', sign_icon: 'bat', photo_url: PORTRAIT_1, display_order: 1, base_votes: 0, education: 'LLB (Hons), University of the Punjab', profession: 'Advocate — Barrister-at-Law', age: 47, hometown: 'Lahore, Punjab', experience: 'Former MNA (2018–2023); chaired the Standing Committee on Law & Justice' },
-  { id: 'cand-2', name: 'Mian Tariq Mehmood Sharif', party: 'Pakistan Muslim League - Nawaz (PML-N)', tagline: 'Economic growth corridors, national motorways, power infrastructure, and industrial revitalization.', sign_name: 'Tiger (شیر)', sign_icon: 'tiger', photo_url: PORTRAIT_2, display_order: 2, base_votes: 0, education: 'MBA, Lahore University of Management Sciences', profession: 'Industrialist / Businessman', age: 55, hometown: 'Lahore, Punjab', experience: 'Two-time MPA; former Provincial Minister for Industries & Trade' },
-  { id: 'cand-3', name: 'Syeda Fatima Zahra Gilani', party: 'Pakistan Peoples Party Parliamentarians (PPPP)', tagline: 'Social security nets, Benazir Income Support, healthcare access for rural communities, and labor rights.', sign_name: 'Arrow (تیر)', sign_icon: 'arrow', photo_url: PORTRAIT_3, display_order: 3, base_votes: 0, education: 'MBBS, King Edward Medical University', profession: 'Medical Doctor & Social Worker', age: 44, hometown: 'Multan, Punjab', experience: 'Director, Fatima Zahra Welfare Hospital; former Senator' },
-  { id: 'cand-4', name: 'Hafiz Asad Qureshi', party: 'Jamaat-e-Islami (JI)', tagline: 'Honest municipal leadership, clean drinking water filtration, and youth IT training programs.', sign_name: 'Scale of Justice (ترازو)', sign_icon: 'scale', photo_url: PORTRAIT_4, display_order: 4, base_votes: 0, education: 'MA Islamic Studies, University of Karachi', profession: 'Religious Scholar & Educationist', age: 52, hometown: 'Lahore, Punjab', experience: 'Runs a network of schools and free IT training centres' },
-  { id: 'cand-5', name: 'Mr. Awais Ali', party: 'Independent Candidate (آزاد امیدوار)', tagline: 'Grassroots constituency representation, IT innovation hubs, and community welfare in NA-127.', sign_name: 'Eagle of Iqbal (شاہین)', sign_icon: 'eagle', photo_url: PORTRAIT_5, display_order: 5, base_votes: 0, education: 'BS Computer Science, GCMS Shabqadar', profession: 'Student & Software Developer', hometown: 'Shabqadar, Khyber Pakhtunkhwa', experience: 'Built the FuelRun expo demo and the WAIS Player app' },
+  { id: 'cand-1', name: 'Barrister Muhammad Ali Khan', party: 'Pakistan Tehreek-e-Insaf (PTI)', tagline: 'Empowering youth, judicial transparency, anti-corruption reforms, and citizen digital governance.', sign_name: 'Cricket Bat (بلہ)', sign_icon: 'bat', photo_url: '', display_order: 1, base_votes: 0, education: 'LLB (Hons), University of the Punjab', profession: 'Advocate — Barrister-at-Law', age: 47, hometown: 'Lahore, Punjab', experience: 'Former MNA (2018–2023); chaired the Standing Committee on Law & Justice' },
+  { id: 'cand-2', name: 'Mian Tariq Mehmood Sharif', party: 'Pakistan Muslim League - Nawaz (PML-N)', tagline: 'Economic growth corridors, national motorways, power infrastructure, and industrial revitalization.', sign_name: 'Tiger (شیر)', sign_icon: 'tiger', photo_url: '', display_order: 2, base_votes: 0, education: 'MBA, Lahore University of Management Sciences', profession: 'Industrialist / Businessman', age: 55, hometown: 'Lahore, Punjab', experience: 'Two-time MPA; former Provincial Minister for Industries & Trade' },
+  { id: 'cand-3', name: 'Syeda Fatima Zahra Gilani', party: 'Pakistan Peoples Party Parliamentarians (PPPP)', tagline: 'Social security nets, Benazir Income Support, healthcare access for rural communities, and labor rights.', sign_name: 'Arrow (تیر)', sign_icon: 'arrow', photo_url: '', display_order: 3, base_votes: 0, education: 'MBBS, King Edward Medical University', profession: 'Medical Doctor & Social Worker', age: 44, hometown: 'Multan, Punjab', experience: 'Director, Fatima Zahra Welfare Hospital; former Senator' },
+  { id: 'cand-4', name: 'Hafiz Asad Qureshi', party: 'Jamaat-e-Islami (JI)', tagline: 'Honest municipal leadership, clean drinking water filtration, and youth IT training programs.', sign_name: 'Scale of Justice (ترازو)', sign_icon: 'scale', photo_url: '', display_order: 4, base_votes: 0, education: 'MA Islamic Studies, University of Karachi', profession: 'Religious Scholar & Educationist', age: 52, hometown: 'Lahore, Punjab', experience: 'Runs a network of schools and free IT training centres' },
+  { id: 'cand-5', name: 'Mr. Awais Ali', party: 'Independent Candidate (آزاد امیدوار)', tagline: 'Grassroots constituency representation, IT innovation hubs, and community welfare in NA-127.', sign_name: 'Eagle of Iqbal (شاہین)', sign_icon: 'eagle', photo_url: '', display_order: 5, base_votes: 0, education: 'BS Computer Science, GCMS Shabqadar', profession: 'Student & Software Developer', hometown: 'Shabqadar, Khyber Pakhtunkhwa', experience: 'Built the FuelRun expo demo and the WAIS Player app' },
 ];
 
 // ---------- crypto helpers ----------
@@ -86,6 +87,50 @@ function randomHex(bytes: number): string {
   return Array.from(arr).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+// ---------- ballot immutability: hash chain ----------
+// Every cast ballot is hash-chained to the ballot before it. Editing,
+// deleting, inserting or reordering a cast ballot breaks the chain and
+// verifyBallotChain() reports it. Ballots stay anonymous (no voter id).
+export const BALLOT_GENESIS_HASH = '0'.repeat(64);
+async function ballotChainHash(prevHash: string, ballotId: number, choice: string, castAt: string, receiptHash: string): Promise<string> {
+  return sha256Hex(`${prevHash}:${ballotId}:${choice}:${castAt}:${receiptHash}`);
+}
+export interface BallotIntegrity { valid: boolean; ballotsChecked: number; brokenAtId?: number; reason?: string; }
+export async function verifyBallotRows(ballotsIn: any[]): Promise<BallotIntegrity> {
+  const ballots = [...ballotsIn].sort((a,b)=>a.id-b.id);
+  let prev = BALLOT_GENESIS_HASH;
+  for (const b of ballots) {
+    const receipt = await sha256Hex(`${b.id}:${b.choice}:${b.cast_at}`);
+    if (!b.receipt_hash || b.receipt_hash !== receipt) return { valid:false, ballotsChecked:ballots.length, brokenAtId:b.id, reason:'receipt_hash mismatch — ballot record was changed after casting' };
+    if (!b.prev_hash || b.prev_hash !== prev) return { valid:false, ballotsChecked:ballots.length, brokenAtId:b.id, reason:'prev_hash mismatch — a ballot was inserted, removed or reordered' };
+    if (!b.chain_hash || b.chain_hash !== await ballotChainHash(prev,b.id,b.choice,b.cast_at,receipt)) return { valid:false, ballotsChecked:ballots.length, brokenAtId:b.id, reason:'chain_hash mismatch — ballot record was changed after casting' };
+    prev = b.chain_hash;
+  }
+  return { valid:true, ballotsChecked:ballots.length };
+}
+// Backfill chain for ballots cast before immutability existed (cast order).
+// Rows that already have hashes are never rewritten.
+async function ensureBallotChain(): Promise<any[]> {
+  const ballots = (await localGetAll<any>('ballots')).sort((a,b)=>a.id-b.id);
+  // Backfill is a ONE-TIME migration for pre-chain ballots. Running it on
+  // every read would legitimise tampering (edit choice, strip hashes,
+  // reload -> re-hashed as genuine), so after the flag is set rows are
+  // returned exactly as stored and verify reports any missing hash.
+  if (await localMetaGet('chainBackfilledV1')) return ballots;
+  let prev = BALLOT_GENESIS_HASH;
+  for (const b of ballots) {
+    if (!b.receipt_hash) { b.receipt_hash = await sha256Hex(`${b.id}:${b.choice}:${b.cast_at}`); }
+    if (!b.prev_hash || !b.chain_hash) {
+      b.prev_hash = prev;
+      b.chain_hash = await ballotChainHash(prev,b.id,b.choice,b.cast_at,b.receipt_hash);
+      await localPut('ballots', b);
+    }
+    prev = b.chain_hash;
+  }
+  await localMetaSet('chainBackfilledV1', true);
+  return ballots;
+}
+
 async function hashPin(pin: string, salt: string): Promise<string> {
   return sha256Hex(`${salt}:${pin}`);
 }
@@ -101,6 +146,24 @@ async function isPinValid(pin: string): Promise<boolean> {
   let diff = 0;
   for (let i = 0; i < given.length; i++) diff |= given.charCodeAt(i) ^ expected.charCodeAt(i);
   return diff === 0;
+}
+
+// PIN brute-force lockout, persisted in meta so reload does not reset it.
+async function pinBlocked(): Promise<boolean> {
+  const rec = await localMetaGet('pinFailures');
+  return !!rec && Date.now() < (rec.lockedUntil||0);
+}
+async function recordPinFailure(): Promise<void> {
+  const now=Date.now(); const rec=await localMetaGet('pinFailures');
+  if(!rec||now-rec.firstAt>10*60*1000) await localMetaSet('pinFailures',{count:1,firstAt:now,lockedUntil:0});
+  else { rec.count+=1; if(rec.count>=5) rec.lockedUntil=now+5*60*1000; await localMetaSet('pinFailures',rec); }
+}
+async function clearPinFailures(): Promise<void> { await localMetaSet('pinFailures',{count:0,firstAt:0,lockedUntil:0}); }
+async function checkPin(pin:string): Promise<'ok'|'blocked'|'bad'> {
+  if(await pinBlocked()) return 'blocked';
+  if(await isPinValid(pin)){await clearPinFailures();return 'ok';}
+  if(pin) await recordPinFailure();
+  return 'bad';
 }
 
 // ---------- face math (mirrors server/db.ts) ----------
@@ -176,7 +239,8 @@ export function ensureLocalSeeded(): Promise<void> {
         await localMetaSet('pinHash', await hashPin(DEFAULT_PIN, salt));
         const existingCandidates = await localGetAll('candidates');
         if (existingCandidates.length === 0) {
-          for (const cand of DEFAULT_CANDIDATES) await localPut('candidates', { ...cand });
+          const { CANDIDATE_PHOTOS } = await import('./candidatePhotos');
+          for (const cand of DEFAULT_CANDIDATES) await localPut('candidates', { ...cand, photo_url: CANDIDATE_PHOTOS[cand.id] || '' });
         }
         await localMetaSet('seeded', true);
       }
@@ -220,6 +284,8 @@ async function approveExistingPendingVotersOnce(): Promise<void> {
 async function localizeSeedCandidatePhotosOnce(): Promise<void> {
   if (await localMetaGet('candidatePhotosLocalized')) return;
   const candidates = await localGetAll<any>('candidates');
+  if (!candidates.some((c:any)=>typeof c.photo_url==='string' && c.photo_url.startsWith('https://images.unsplash.com'))) { await localMetaSet('candidatePhotosLocalized', true); return; }
+  const { CANDIDATE_PHOTOS } = await import('./candidatePhotos');
   for (const cand of candidates) {
     const bundled = CANDIDATE_PHOTOS[cand.id];
     if (bundled && typeof cand.photo_url === 'string' && cand.photo_url.startsWith('https://images.unsplash.com')) {
@@ -238,7 +304,7 @@ async function getConfig(): Promise<any> {
 async function getThreshold(): Promise<number> {
   await ensureLocalSeeded();
   const t = await localMetaGet('threshold');
-  return typeof t === 'number' ? t : DEFAULT_THRESHOLD;
+  return typeof t === 'number' && Number.isFinite(t) && t >= 0.6 && t <= 0.99 ? t : DEFAULT_THRESHOLD;
 }
 
 // Strip PIN material from any config object before it leaves the device
@@ -305,6 +371,7 @@ if (typeof setInterval !== 'undefined') {
 }
 
 function issueBallotToken(voterId: number): string {
+  for (const [old,entry] of ballotTokens) if(entry.voterId===voterId) ballotTokens.delete(old);
   const now = Date.now();
   sweepBallotTokensIfDue(now);
   if (ballotTokens.size >= MAX_BALLOT_TOKENS) {
@@ -354,7 +421,7 @@ async function getVoters(): Promise<any[]> {
 
 async function getCandidatesSorted(): Promise<any[]> {
   const candidates = await localGetAll<any>('candidates');
-  return candidates.sort((a, b) => (a.display_order || 0) - (b.display_order || 0));
+  return candidates.sort((a, b) => (a.display_order || 0) - (b.display_order || 0) || String(a.id).localeCompare(String(b.id)));
 }
 
 function publicVoter(v: any): any {
@@ -367,7 +434,7 @@ function publicVoter(v: any): any {
 // path: pathname without the /api prefix is NOT assumed; pass
 // the full pathname starting with /api.
 // ============================================================
-export async function handleLocalApi(
+async function handleLocalApiInner(
   pathname: string,
   method: string,
   body: any,
@@ -405,7 +472,9 @@ export async function handleLocalApi(
     // ---- PIN verify (before the admin gate) ----
     if (method === 'POST' && path === '/admin/verify') {
       const candidate = typeof body?.pin === 'string' ? body.pin.trim() : '';
-      if (!(await isPinValid(candidate))) return fail(401, 'Invalid officer PIN');
+      const pinCheck = await checkPin(candidate);
+      if (pinCheck==='blocked') return fail(429, 'Too many wrong PIN attempts. Try again in a few minutes.');
+      if (pinCheck!=='ok') return fail(401, 'Invalid officer PIN');
       return ok({ success: true });
     }
 
@@ -423,15 +492,17 @@ export async function handleLocalApi(
       (method === 'GET' && path === '/voters') ||
       (method === 'POST' && path === '/voters/enroll') ||
       (method === 'DELETE' && path.startsWith('/voters/'));
-    if (needsAdmin && !(await isPinValid(pin))) {
-      return fail(401, 'Admin authorization required: officer PIN missing or invalid');
+    if (needsAdmin) {
+      const pinCheck = await checkPin(pin);
+      if (pinCheck==='blocked') return fail(429, 'Too many wrong PIN attempts. Try again in a few minutes.');
+      if (pinCheck!=='ok') return fail(401, 'Admin authorization required: officer PIN missing or invalid');
     }
 
     // ---- admin config / threshold ----
     if (method === 'POST' && path === '/admin/threshold') {
       const threshold = body?.threshold;
-      if (typeof threshold !== 'number' || threshold < 0.1 || threshold > 0.99) {
-        return fail(400, 'Threshold must be a number between 0.1 and 0.99');
+      if (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold < 0.6 || threshold > 0.99) {
+        return fail(400, 'Threshold must be a number between 0.6 and 0.99');
       }
       const rounded = Number(threshold.toFixed(2));
       await localMetaSet('threshold', rounded);
@@ -442,7 +513,7 @@ export async function handleLocalApi(
       const b = body || {};
       if (typeof b.title === 'string') config.title = b.title;
       if (typeof b.subtitle === 'string') config.subtitle = b.subtitle;
-      if (typeof b.isBallotLocked === 'boolean') config.isBallotLocked = b.isBallotLocked;
+      if (typeof b.isBallotLocked === 'boolean' && b.isBallotLocked !== config.isBallotLocked) { config.isBallotLocked = b.isBallotLocked; ballotTokens.clear(); }
       if (typeof b.autoApprove === 'boolean') config.autoApprove = b.autoApprove;
       if (typeof b.adminPin === 'string' && b.adminPin.trim().length >= 4) {
         const salt = randomHex(16);
@@ -459,6 +530,12 @@ export async function handleLocalApi(
       if (!name || typeof name !== 'string' || !name.trim()) return fail(400, 'Candidate name is required');
       if (!sign_name || typeof sign_name !== 'string' || !sign_name.trim())
         return fail(400, 'Electoral symbol/sign name is required');
+      if ((await getConfig()).isBallotLocked) return fail(403, 'Electoral ballot paper is locked. Unlock to modify candidates.');
+      for (const v of [party,tagline,sign_icon,photo_url]) if (v!==undefined && typeof v!=='string') return fail(400,'Candidate fields must be strings');
+      if (name.trim().length>120) return fail(400,'Candidate name is too long');
+      const existingCands = await getCandidatesSorted();
+      const dupName = existingCands.find((c:any)=>c.name.toLowerCase()===name.trim().toLowerCase() && c.id !== (id||''));
+      if (dupName) return fail(409, `Candidate name already exists: ${dupName.name}`);
       const candidate = {
         id: id || `cand-${Date.now()}`,
         name: name.trim(),
@@ -480,13 +557,18 @@ export async function handleLocalApi(
     }
     const candDelete = path.match(/^\/admin\/candidates\/(.+)$/);
     if (method === 'DELETE' && candDelete) {
-      await localDelete('candidates', decodeURIComponent(candDelete[1]));
+      if ((await getConfig()).isBallotLocked) return fail(403, 'Electoral ballot paper is locked. Unlock to modify candidates.');
+      const cid=decodeURIComponent(candDelete[1]);
+      if (!(await getCandidatesSorted()).some((c:any)=>c.id===cid)) return fail(404, `Candidate not found: ${cid}`);
+      await localDelete('candidates', cid);
       return ok({ success: true, deletedId: decodeURIComponent(candDelete[1]) });
     }
     if (method === 'POST' && path === '/admin/candidates/reorder') {
       const ids = body?.candidateIds;
       if (!Array.isArray(ids)) return fail(400, 'candidateIds array required');
+      if ((await getConfig()).isBallotLocked) return fail(403, 'Electoral ballot paper is locked. Unlock to modify candidates.');
       const candidates = await getCandidatesSorted();
+      if (ids.length!==candidates.length || new Set(ids).size!==ids.length || ids.some((id:any)=>!candidates.some((c:any)=>c.id===id))) return fail(400,'candidateIds must list every candidate exactly once');
       for (let i = 0; i < ids.length; i++) {
         const cand = candidates.find((c) => c.id === ids[i]);
         if (cand) await localPut('candidates', { ...cand, display_order: i + 1 });
@@ -510,6 +592,7 @@ export async function handleLocalApi(
     }
     const voterDelete = path.match(/^\/(?:admin\/)?voters\/(\d+)$/);
     if (method === 'DELETE' && voterDelete) {
+      if ((await getConfig()).isBallotLocked) return fail(403, 'Electoral ballot paper is locked — unlock before deleting voters');
       const id = Number(voterDelete[1]);
       const voters = await getVoters();
       const voter = voters.find((v) => v.id === id);
@@ -554,6 +637,15 @@ export async function handleLocalApi(
       return await match(body || {});
     }
 
+    // Cast votes are IMMUTABLE: no edit/delete route exists, even for officer.
+    if ((method === 'PUT' || method === 'PATCH' || method === 'DELETE') && /^\/(admin\/)?ballots\//.test(path)) {
+      return fail(405, 'Cast votes are immutable and cannot be edited or deleted. Results are derived from hash-chained ballot records.');
+    }
+    if (method === 'GET' && path === '/ballots/verify') {
+      const ballots = await ensureBallotChain();
+      return ok({ integrity: await verifyBallotRows(ballots) });
+    }
+
     // ---- cast ballot ----
     if (method === 'POST' && (path === '/ballots/vote' || path === '/ballots/cast')) {
       // Serialised: two concurrent casts for the same voter must not both
@@ -568,6 +660,7 @@ export async function handleLocalApi(
 
     // ---- admin reset ----
     if (method === 'POST' && path === '/admin/reset') {
+      if ((await getConfig()).isBallotLocked) return fail(403, 'Electoral ballot paper is locked — unlock before resetting');
       const clearAll = body?.clearAll === true;
       // A reset invalidates every outstanding ballot token: tokens issued
       // before the reset must not be usable to vote in the fresh election.
@@ -615,13 +708,22 @@ export async function handleLocalApi(
         // Validation failed: abort WITHOUT clearing any existing data.
         return fail(400, err?.message || 'Invalid backup file');
       }
+      if ((await getConfig()).isBallotLocked) return fail(403, 'Electoral ballot paper is locked — unlock before importing a backup');
+      if (validated.ballots.length > 0 && validated.ballots.some((b:any)=>!b.chain_hash || !b.prev_hash || !b.receipt_hash)) {
+        return fail(400, 'Invalid backup file: cast ballots are missing integrity hashes and cannot be verified');
+      }
+      if (validated.ballots.length > 0) {
+        const integrity = await verifyBallotRows(validated.ballots);
+        if (!integrity.valid) return fail(400, `Invalid backup file: ballot integrity check failed at ballot #${integrity.brokenAtId} — ${integrity.reason}`);
+      }
       // Validation passed for the WHOLE backup, so only now clear + restore.
-      await localClear('voters');
-      await localClear('candidates');
-      await localClear('ballots');
-      for (const c of validated.candidates) await localPut('candidates', c);
-      for (const v of validated.voters) await localPut('voters', v);
-      for (const b of validated.ballots) await localPut('ballots', b);
+      ballotTokens.clear();
+      await localTransaction(['voters','candidates','ballots'], async (tx)=>{
+        await tx.voters.clear(); await tx.candidates.clear(); await tx.ballots.clear();
+        for (const c of validated.candidates) await tx.candidates.put(c);
+        for (const v of validated.voters) await tx.voters.put(v);
+        for (const b of validated.ballots) await tx.ballots.put(b);
+      });
       // PIN material is deliberately NOT part of backup export/import:
       // no PIN (or PIN hash/salt) is ever read from a backup, and the
       // device keeps its existing PIN. An adminPin smuggled into the
@@ -677,7 +779,7 @@ function validateBackup(backup: any): ValidatedBackup {
   const faceVoters: { id: number; name: string; embedding: number[] }[] = [];
   for (const v of backup.voters) {
     if (!isRecord(v)) throw new Error('Invalid backup file: every voter must be an object');
-    if (typeof v.id !== 'number' || !Number.isInteger(v.id)) {
+    if (typeof v.id !== 'number' || !Number.isInteger(v.id) || v.id <= 0) {
       throw new Error('Invalid backup file: every voter must have a numeric id');
     }
     if (typeof v.name !== 'string' || v.name.trim().length === 0) {
@@ -730,7 +832,9 @@ function validateBackup(backup: any): ValidatedBackup {
     }
     if (candidateIds.has(c.id)) throw new Error(`Invalid backup file: duplicate candidate id "${c.id}"`);
     candidateIds.add(c.id);
-    candidateNames.add(c.name.trim().toLowerCase());
+    const lname = c.name.trim().toLowerCase();
+    if (candidateNames.has(lname)) throw new Error(`Invalid backup file: duplicate candidate name "${c.name}"`);
+    candidateNames.add(lname);
   }
 
   // ---- ballots: shape, duplicate ids, choice must be a candidate ----
@@ -755,11 +859,11 @@ function validateBackup(backup: any): ValidatedBackup {
     }
   }
 
-  // ---- threshold: 0.1–0.99 only (NaN and anything outside is rejected) ----
+  // ---- threshold: 0.6–0.99 only (NaN and anything outside is rejected) ----
   let threshold: number | undefined;
   if (backup.threshold !== undefined) {
-    if (typeof backup.threshold !== 'number' || !Number.isFinite(backup.threshold) || backup.threshold < 0.1 || backup.threshold > 0.99) {
-      throw new Error('Invalid backup file: threshold must be a number between 0.1 and 0.99');
+    if (typeof backup.threshold !== 'number' || !Number.isFinite(backup.threshold) || backup.threshold < 0.6 || backup.threshold > 0.99) {
+      throw new Error('Invalid backup file: threshold must be a number between 0.6 and 0.99');
     }
     threshold = Number(backup.threshold.toFixed(2));
   }
@@ -776,6 +880,14 @@ function validateBackup(backup: any): ValidatedBackup {
     if (typeof backup.config.autoApprove === 'boolean') config.autoApprove = backup.config.autoApprove;
   }
 
+  // Tamper check: a backup whose ballots carry chain hashes must verify.
+  // (validateBackup is sync, so full SHA verification happens in import
+  // handler before clearing — see below. Here reject malformed hashes.)
+  for (const b of ballots) {
+    for (const k of ['receipt_hash','prev_hash','chain_hash']) {
+      if (b[k] !== undefined && !/^[0-9a-f]{64}$/.test(b[k])) throw new Error(`Invalid backup file: ballot ${k} is malformed`);
+    }
+  }
   return { voters: backup.voters, candidates: backup.candidates, ballots, config, threshold };
 }
 
@@ -797,7 +909,17 @@ async function enroll(b: any): Promise<LocalApiResult> {
   ) {
     return fail(400, 'Biometric embedding must be exactly 128 finite numbers');
   }
+  if (Array.isArray(embedding) && embedding.length === 128) {
+    const norm = Math.sqrt(embedding.reduce((a: number, v: number) => a + v * v, 0));
+    if (!(norm >= 0.5 && norm <= 2)) return fail(400, 'Biometric embedding is not a valid face signature');
+  }
 
+  if (cnic !== undefined && cnic !== null && cnic !== '' && (typeof cnic !== 'string' || !/^\d{5}-?\d{7}-?\d$/.test(cnic.trim()))) return fail(400,'CNIC must be exactly 13 digits');
+  if (b.gender && !['Male','Female','Transgender'].includes(b.gender)) return fail(400,'gender must be Male, Female, or Transgender');
+  if (b.dob) { const d=new Date(b.dob); if (isNaN(d.getTime())||d.getTime()>Date.now()) return fail(400,'dob must be a real past date'); const age=(Date.now()-d.getTime())/(365.25*24*3600*1000); if(age<18) return fail(400,'Voter must be at least 18 years old'); }
+  for (const k of ['father_name','province','district','constituency','polling_station','electoral_block_code','family_tree_no']) if (b[k]!==undefined && typeof b[k]!=='string') return fail(400,`${k} must be a string`);
+  if (photo !== undefined && typeof photo !== 'string') return fail(400,'photo must be a string');
+  if (typeof photo==='string' && photo.length>3000000) return fail(400,'photo is too large');
   const voters = await getVoters();
 
   // CNIC is normalised to digits-only on enrolment (same as the server),
@@ -824,7 +946,7 @@ async function enroll(b: any): Promise<LocalApiResult> {
   }
 
   if (Array.isArray(embedding) && embedding.length === 128) {
-    const DUPLICATE_THRESHOLD = 0.94;
+    const DUPLICATE_THRESHOLD = 0.82;
     let best: any = null;
     let bestSim = -1;
     for (const voter of voters) {
@@ -997,14 +1119,18 @@ async function cast(b: any): Promise<LocalApiResult> {
     (max, ballot) => Math.max(max, typeof ballot.id === 'number' ? ballot.id : 0),
     0
   ) + 1;
+  await ensureBallotChain();
+  const chained = (await localGetAll<any>('ballots')).sort((a,b)=>a.id-b.id);
+  const prevHash = chained.length ? chained[chained.length-1].chain_hash : BALLOT_GENESIS_HASH;
   const receiptHash = await sha256Hex(`${ballotId}:${matched.name}:${castAt}`);
+  const chainHash = await ballotChainHash(prevHash, ballotId, matched.name, castAt, receiptHash);
 
   // ONE transaction for all three writes: ballot insert (with its
   // receipt hash) + voter has_voted update. Either both land or neither
   // does — a crash between them can no longer leave a counted ballot
   // for a voter still marked not-voted, or vice versa.
   await localTransaction(['ballots', 'voters'], async (txStores) => {
-    await txStores.ballots.put({ id: ballotId, choice: matched.name, cast_at: castAt, receipt_hash: receiptHash });
+    await txStores.ballots.put({ id: ballotId, choice: matched.name, cast_at: castAt, receipt_hash: receiptHash, prev_hash: prevHash, chain_hash: chainHash });
     await txStores.voters.put({ ...voter, has_voted: true });
   });
 
@@ -1019,7 +1145,7 @@ async function cast(b: any): Promise<LocalApiResult> {
 // ---------- stats + public results (mirror server formulas) ----------
 async function computeAdminStats(): Promise<any> {
   const voters = await getVoters();
-  const ballots = await localGetAll<any>('ballots');
+  const ballots = await ensureBallotChain();
   const totalEnrolled = voters.length;
   const totalPending = voters.filter((v) => v.approval_status === 'pending').length;
   const totalApproved = voters.filter((v) => v.approval_status === 'approved').length;
@@ -1042,11 +1168,12 @@ async function computeAdminStats(): Promise<any> {
     totalVoted,
     turnoutPercentage,
     ballotsByChoice,
+    integrity: await verifyBallotRows(ballots),
     votersList: [...voters].reverse().map((v) => ({
       id: v.id,
       name: v.name,
       photo: v.photo,
-      approval_status: v.approval_status || 'approved',
+      approval_status: v.approval_status || 'pending',
       has_voted: Boolean(v.has_voted),
       enrolled_at: v.enrolled_at,
       approved_at: v.approved_at || null,
@@ -1060,7 +1187,7 @@ async function computeAdminStats(): Promise<any> {
 async function computePublicResults(): Promise<any> {
   const config = await getConfig();
   const candidates = await getCandidatesSorted();
-  const ballots = await localGetAll<any>('ballots');
+  const ballots = await ensureBallotChain();
   const voters = await getVoters();
 
   const counts = new Map<string, number>();
@@ -1119,6 +1246,19 @@ async function computePublicResults(): Promise<any> {
       hometown: cand.hometown,
       experience: cand.experience,
     })),
+    integrity: await verifyBallotRows(ballots),
     lastUpdated: new Date().toISOString(),
   };
+}
+
+// Cross-tab serialisation: in-tab mutexes cannot stop two tabs casting
+// the same voter / overwriting the same ballot id. Web Locks are shared
+// across tabs of the same origin; fall back to direct call where absent
+// (Node tests, older browsers).
+export async function handleLocalApi(pathname: string, method: string, body: any, headers: Record<string,string>, query: Record<string,string> = {}): Promise<LocalApiResult> {
+  const locks: any = (globalThis as any).navigator?.locks;
+  if (method !== 'GET' && locks?.request) {
+    return locks.request('facevote-write', () => handleLocalApiInner(pathname, method, body, headers, query));
+  }
+  return handleLocalApiInner(pathname, method, body, headers, query);
 }
