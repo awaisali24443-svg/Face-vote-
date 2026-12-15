@@ -2,10 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   Upload,
-  Camera,
   Check,
   Image as ImageIcon,
-  Sparkles,
   AlertCircle,
 } from 'lucide-react';
 import { Candidate } from '../types';
@@ -13,11 +11,9 @@ import {
   ELECTORAL_SYMBOLS,
   ElectoralSymbol,
   renderSymbolIcon,
-  getSymbolById,
 } from '../services/electoralSymbols';
 import { cyberSound } from '../services/soundEffects';
 import { useTheme } from '../context/ThemeContext';
-import { PORTRAIT_1, PORTRAIT_2, PORTRAIT_3, PORTRAIT_4, PORTRAIT_6, PORTRAIT_8 } from '../services/candidatePhotos';
 
 interface CandidateEditorModalProps {
   isOpen: boolean;
@@ -26,15 +22,6 @@ interface CandidateEditorModalProps {
   candidate?: Candidate | null;
   isBallotLocked?: boolean;
 }
-
-const PRESET_PHOTOS = [
-  PORTRAIT_3,
-  PORTRAIT_2,
-  PORTRAIT_8,
-  PORTRAIT_4,
-  PORTRAIT_6,
-  PORTRAIT_1,
-];
 
 export const CandidateEditorModal: React.FC<CandidateEditorModalProps> = ({
   isOpen,
@@ -176,10 +163,8 @@ export const CandidateEditorModal: React.FC<CandidateEditorModalProps> = ({
     }
   };
 
-  const activeSymbol = getSymbolById(signIcon);
-
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto">
       <div className={`relative w-full max-w-2xl border-2 rounded-t-3xl sm:rounded-3xl shadow-2xl my-0 sm:my-8 overflow-hidden ${
         isLight
           ? 'bg-white border-blue-500 shadow-[0_0_50px_rgba(59,130,246,0.25)]'

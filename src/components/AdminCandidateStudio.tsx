@@ -8,13 +8,9 @@ import {
   MoveUp,
   MoveDown,
   Eye,
-  FileText,
   CheckCircle2,
-  AlertCircle,
   Save,
-  Stamp,
   Sparkles,
-  Layers,
 } from 'lucide-react';
 import { Candidate, ElectionConfig } from '../types';
 import { CandidateEditorModal } from './CandidateEditorModal';
@@ -215,7 +211,7 @@ export const AdminCandidateStudio: React.FC<AdminCandidateStudioProps> = ({
                     ? 'bg-rose-100 border-rose-400 text-rose-800'
                     : 'bg-rose-950/80 border-rose-500 text-rose-300 shadow-[0_0_15px_rgba(244,63,94,0.3)]'
                   : isLight
-                  ? 'bg-emerald-100 border-emerald-400 text-emerald-850'
+                  ? 'bg-emerald-100 border-emerald-400 text-emerald-800'
                   : 'bg-slate-950 border-emerald-500 text-emerald-300'
               }`}
             >

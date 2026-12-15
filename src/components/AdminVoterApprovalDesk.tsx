@@ -6,11 +6,9 @@ import {
   ShieldAlert,
   UserCheck,
   UserX,
-  Cpu,
   Eye,
   RefreshCw,
   Printer,
-  FileText,
   MapPin,
   Fingerprint,
   UserPlus,
@@ -78,8 +76,8 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
               <span className={`w-2 h-2 rounded-full ${isLight ? 'bg-cyan-600' : 'bg-cyan-400'} animate-ping`} />
               <span className={`text-[10px] uppercase tracking-widest font-bold ${isLight ? 'text-cyan-700' : 'text-cyan-400'}`}>
                 {isUrdu
-                  ? 'الیکشن کمیشن آف پاکستان • نادرا تصدیق شدہ ووٹر رجسٹر'
-                  : 'ELECTION COMMISSION OF PAKISTAN • NADRA VERIFIED ELECTORAL REGISTER'}
+                  ? 'ووٹر رجسٹر'
+                  : 'ELECTORAL REGISTER'}
               </span>
             </div>
             <h2 className={`text-xl font-black tracking-wide uppercase font-display mt-0.5 ${isLight ? 'text-slate-900' : 'text-white'}`}>
@@ -88,7 +86,7 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
             <p className={`text-xs mt-1 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
               {isUrdu
                 ? 'تمام رجسٹرڈ شہری آئینی طور پر ووٹ کے اہل ہیں۔ ووٹنگ کے بعد ریکارڈ شفاف اور غیر متبدل رہتا ہے۔'
-                : 'All registered citizens are sovereign, verified voters. Ballots are cryptographically sealed upon casting.'}
+                : 'Registered voters enrolled by the officer. Cast ballots are hash-chained and cannot be changed.'}
             </p>
           </div>
 
@@ -254,7 +252,7 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
                             src={voter.photo}
                             alt={voter.name}
                             referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover transform -scale-x-100"
+                            className="w-full h-full object-cover transform "
                           />
                           <div className="absolute inset-0 bg-cyan-500/10 hover:bg-transparent transition" />
                           <div className={`absolute bottom-0 right-0 p-0.5 rounded-tl ${isLight ? 'bg-white/90 text-cyan-700' : 'bg-slate-950/80 text-cyan-400'}`}>
@@ -317,6 +315,10 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
                         <ShieldAlert className="w-3 h-3" />
                         <span>{isUrdu ? 'معطل' : 'SUSPENDED'}</span>
                       </span>
+                    ) : voter.approval_status === 'pending' ? (
+                      <span className="px-2.5 py-1 rounded-lg border font-bold text-[10px] uppercase tracking-wider flex items-center space-x-1 bg-amber-100 border-amber-300 text-amber-800">
+                        <span>{isUrdu ? 'زیر التوا' : 'PENDING'}</span>
+                      </span>
                     ) : (
                       <span className={`px-2.5 py-1 rounded-lg border font-bold text-[10px] uppercase tracking-wider flex items-center space-x-1 ${
                         isLight
@@ -367,13 +369,14 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
                     </button>
                   </div>
 
-                  {/* NADRA Authenticated Badge */}
+                  {voter.nadra_verified && (
                   <div className="flex items-center space-x-1.5 text-[10px] font-bold">
                     <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-700/60 flex items-center space-x-1">
                       <ShieldCheck className="w-3 h-3" />
-                      <span>{isUrdu ? 'نادرا تصدیق شدہ' : 'NADRA VERIFIED'}</span>
+                      <span>{isUrdu ? 'افسر نے نادرا تصدیق شدہ نشان زد کیا' : 'OFFICER-MARKED NADRA VERIFIED'}</span>
                     </span>
                   </div>
+                  )}
                 </div>
               </div>
             );
@@ -383,7 +386,7 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
 
       {/* Expanded Face Photo Modal */}
       {expandedPhoto && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
           <div className={`relative w-full max-w-md border-2 rounded-3xl p-6 shadow-2xl space-y-4 ${
             isLight ? 'bg-white border-cyan-500' : 'bg-slate-900 border-cyan-500'
           }`}>
@@ -415,7 +418,7 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
                 src={expandedPhoto.photo}
                 alt={expandedPhoto.name}
                 referrerPolicy="no-referrer"
-                className="w-full h-full object-cover transform -scale-x-100"
+                className="w-full h-full object-cover transform "
               />
               <div className={`absolute top-2 left-2 px-2 py-0.5 rounded border text-[10px] font-bold ${
                 isLight ? 'bg-white/90 border-cyan-400 text-cyan-800' : 'bg-slate-950/80 border-cyan-500 text-cyan-300'

@@ -7,7 +7,6 @@ import {
   RefreshCw,
   Trash2,
   Sliders,
-  ShieldAlert,
   Lock,
   CheckCircle2,
   Terminal,
@@ -20,7 +19,7 @@ import {
   Download,
   Upload,
 } from 'lucide-react';
-import { BallotStats, Voter } from '../types';
+import { BallotStats } from '../types';
 import { VectorMatrixVisualizer } from './VectorMatrixVisualizer';
 import { AdminVoterApprovalDesk } from './AdminVoterApprovalDesk';
 import { AdminCandidateStudio } from './AdminCandidateStudio';
@@ -273,8 +272,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
                     setEnteredPin(e.target.value);
                     setPinError(false);
                   }}
-                  autoFocus
-                  placeholder={isUrdu ? 'آفیسر پن درج کریں' : 'Enter Officer PIN'}
+                                    placeholder={isUrdu ? 'آفیسر پن درج کریں' : 'Enter Officer PIN'}
                   className={`w-full text-center tracking-widest text-lg font-black px-4 py-3.5 rounded-xl border focus:outline-none transition ${
                     isLight
                       ? 'bg-slate-50 border-slate-300 text-slate-900 focus:bg-white focus:border-emerald-600 shadow-sm'
@@ -529,7 +527,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
               </div>
               <div>
                 <div className={`text-[10px] uppercase tracking-widest font-bold ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
-                  {isUrdu ? 'نادرا تصدیق شدہ' : 'NADRA VERIFIED'}
+                  {isUrdu ? 'منظور شدہ' : 'APPROVED'}
                 </div>
                 <div className={`text-2xl font-black mt-0.5 font-display ${isLight ? 'text-slate-900' : 'text-white'}`}>
                   {stats ? stats.totalApproved : '--'}

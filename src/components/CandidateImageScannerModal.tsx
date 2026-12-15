@@ -2,17 +2,11 @@ import React, { useState, useRef } from 'react';
 import {
   Sparkles,
   Upload,
-  Camera,
   X,
   CheckCircle2,
   AlertTriangle,
   RefreshCw,
-  Award,
-  FileText,
-  UserCheck,
   Zap,
-  ArrowRight,
-  ShieldAlert,
 } from 'lucide-react';
 import { Candidate } from '../types';
 import { cyberSound } from '../services/soundEffects';
@@ -20,12 +14,6 @@ import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
 import { adminHeaders } from '../services/adminAuth';
 import { isDeviceMode } from '../services/deviceMode';
-import {
-  getLocalizedCandidateName,
-  getLocalizedPartyName,
-  getLocalizedSymbolName,
-  getLocalizedTagline,
-} from '../services/urduCandidateHelper';
 import { PORTRAIT_1, PORTRAIT_2, PORTRAIT_7 } from '../services/candidatePhotos';
 
 interface CandidateImageScannerModalProps {
@@ -165,7 +153,7 @@ export const CandidateImageScannerModal: React.FC<CandidateImageScannerModalProp
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md animate-fade-in font-mono">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md animate-fade-in font-mono">
       <div
         className={`w-full max-w-3xl border-2 rounded-3xl overflow-hidden shadow-2xl relative flex flex-col max-h-[90vh] ${
           isLight
@@ -253,7 +241,7 @@ export const CandidateImageScannerModal: React.FC<CandidateImageScannerModalProp
                   UPLOAD ELECTION POSTER, NOMINATION FORM, OR FLYER
                 </div>
                 {isDeviceMode() && (
-                  <p className="text-xs font-bold text-amber-500 bg-amber-500/10 border border-amber-500/40 rounded-xl px-3 py-2.5 max-w-md mb-4">
+                  <p className="text-xs font-bold text-amber-500 bg-amber-700/10 border border-amber-500/40 rounded-xl px-3 py-2.5 max-w-md mb-4">
                     Device Mode: AI scanning is off — it needs the online server. Please add the candidate with the editor form instead; that works fully offline.
                   </p>
                 )}
@@ -377,11 +365,11 @@ export const CandidateImageScannerModal: React.FC<CandidateImageScannerModalProp
                         <div className="flex items-center space-x-2">
                           <CheckCircle2 className="w-5 h-5 text-emerald-400" />
                           <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-                            AI CANDIDATE METADATA EXTRACTED
+                            DEMO / EXTRACTED CANDIDATE — CHECK BEFORE ADDING
                           </span>
                         </div>
                         <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-500/50 font-bold">
-                          {(extractedData.confidence * 100 || 96).toFixed(0)}% Match
+                          {extractedData.confidence ? `${(extractedData.confidence*100).toFixed(0)}% Match` : 'Confidence not reported'}
                         </span>
                       </div>
 

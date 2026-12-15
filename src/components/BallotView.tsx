@@ -181,7 +181,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
     // because final casting requires the live check-in token.
     try {
       setSubmissionMode('offline');
-      offlineStorage.recordOfflineVote(voter.id, selectedChoice);
+      offlineStorage.recordOfflineVote(voter.id, selectedChoice, ballotToken || undefined);
       cyberSound.playVoteSuccess();
       setVoteSuccess(true);
       setTimeout(() => {
@@ -195,9 +195,9 @@ export const BallotView: React.FC<BallotViewProps> = ({
     }
   };
 
-  const constituencyLabel = voter.constituency || 'NA-127 (Lahore-XI)';
+  const constituencyLabel = voter.constituency || '—';
   const pollingStationLabel =
-    voter.polling_station || 'Polling Station #42, Govt. Model High School';
+    voter.polling_station || '—';
 
   return (
     <div className="w-full max-w-5xl mx-auto px-2 sm:px-4 py-3 sm:py-6">
@@ -351,7 +351,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
                     className="text-[9px] font-bold text-emerald-950/70"
                     style={{ writingMode: 'vertical-rl' }}
                   >
-                    No. 042127
+                    Specimen
                   </span>
                 </div>
 
@@ -363,7 +363,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
                       <div className="w-20 text-left">
                         <p className="text-[8px] sm:text-[9px] font-black uppercase tracking-wide">Serial No.</p>
                         <p className="text-xs sm:text-sm font-black border border-emerald-950/70 bg-white/50 px-1.5 py-0.5 inline-block">
-                          042127
+                          —
                         </p>
                       </div>
                       <div className="flex-1">
@@ -400,18 +400,18 @@ export const BallotView: React.FC<BallotViewProps> = ({
                   {/* OFFICIAL MARKS */}
                   <div className="mt-3 grid grid-cols-2 gap-3 text-[9px] sm:text-[10px] font-bold">
                     <div className="border border-emerald-950/60 bg-white/40 px-2 py-1.5">
-                      Official Code Mark: <span className="font-black">ECP-NA127-42</span>
+                      Official Code Mark: <span className="font-black">—</span>
                     </div>
                     <div className="border border-emerald-950/60 bg-white/40 px-2 py-1.5 flex items-end justify-between gap-2">
                       <span>Assistant Presiding Officer</span>
                       <span className="font-serif italic text-xs sm:text-sm border-b border-emerald-950/60 px-2">
-                        A. Presiding Officer
+                        —
                       </span>
                     </div>
                   </div>
 
                   {/* COLUMN HEADINGS */}
-                  <div className="mt-4 grid grid-cols-[2.2rem_minmax(0,1fr)_4.8rem_4.8rem] sm:grid-cols-[3rem_minmax(0,1fr)_7rem_7rem] border-2 border-emerald-950/90 bg-emerald-950/[0.08] text-[9px] sm:text-[11px] font-black uppercase">
+                  <div className="mt-4 grid grid-cols-[1.6rem_minmax(0,1fr)_3.6rem_3.6rem] sm:grid-cols-[3rem_minmax(0,1fr)_7rem_7rem] border-2 border-emerald-950/90 bg-emerald-950/[0.08] text-[9px] sm:text-[11px] font-black uppercase">
                     <div className="px-1 py-2 text-center border-r border-emerald-950/60">S. No.</div>
                     <div className="px-2 py-2 border-r border-emerald-950/60">Candidate — امیدوار</div>
                     <div className="px-1 py-2 text-center border-r border-emerald-950/60">Symbol — نشان</div>
@@ -419,10 +419,10 @@ export const BallotView: React.FC<BallotViewProps> = ({
                   </div>
 
                   {/* CANDIDATE ROWS — name + symbol only, as printed on a real paper */}
-                  <div className="border-2 border-t-0 border-emerald-950/90">
+                  <div className="border-2 border-t-0 border-emerald-950/90" role="radiogroup" aria-label="Candidates">
                     {(Array.isArray(candidates) ? candidates : []).map((candidate, index) => {
                       const isSelected = selectedChoice === candidate.name;
-                      const urduName = getLocalizedCandidateName(candidate.name, true);
+                      const urduName = candidate.name_urdu || getLocalizedCandidateName(candidate.name, true);
                       const urduParty = getLocalizedPartyName(candidate.party, true);
                       const urduSymbol = getLocalizedSymbolName(candidate.sign_name, true);
                       const symbolHasUrdu = /[؀-ۿ]/.test(candidate.sign_name);
@@ -431,8 +431,13 @@ export const BallotView: React.FC<BallotViewProps> = ({
                         <div
                           key={candidate.id}
                           id={`ballot-candidate-${candidate.id}`}
+                          role="radio"
+                          aria-checked={isSelected}
+                          aria-label={`${candidate.name}, ${urduName}, ${candidate.party}, symbol ${candidate.sign_name}`}
+                          tabIndex={0}
+                          onKeyDown={(e)=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();handleSelectChoice(candidate.name);}}}
                           onClick={() => handleSelectChoice(candidate.name)}
-                          className={`grid grid-cols-[2.2rem_minmax(0,1fr)_4.8rem_4.8rem] sm:grid-cols-[3rem_minmax(0,1fr)_7rem_7rem] items-stretch cursor-pointer transition-colors ${
+                          className={`grid grid-cols-[1.6rem_minmax(0,1fr)_3.6rem_3.6rem] sm:grid-cols-[3rem_minmax(0,1fr)_7rem_7rem] items-stretch cursor-pointer transition-colors ${
                             index > 0 ? 'border-t border-emerald-950/70' : ''
                           } ${isSelected ? 'bg-emerald-200/80' : 'bg-white/35 hover:bg-white/60'}`}
                         >
@@ -441,7 +446,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
                           </div>
 
                           <div className="px-2 sm:px-3 py-2.5 border-r border-emerald-950/60 min-w-0">
-                            <h3 className="text-base sm:text-xl font-black leading-snug truncate">
+                            <h3 className="text-base sm:text-xl font-black leading-snug break-words">
                               {candidate.name}
                             </h3>
                             {urduName !== candidate.name && (
@@ -461,11 +466,11 @@ export const BallotView: React.FC<BallotViewProps> = ({
                                 candidate.sign_image_url
                               )}
                             </div>
-                            <p className="text-[8px] sm:text-[10px] font-black text-center leading-tight">
+                            <p className="text-[10px] sm:text-[10px] font-black text-center leading-tight">
                               {candidate.sign_name}
                             </p>
                             {!symbolHasUrdu && urduSymbol !== candidate.sign_name && (
-                              <p className="text-[8px] sm:text-[10px] font-bold text-center leading-tight">
+                              <p className="text-[10px] sm:text-[10px] font-bold text-center leading-tight">
                                 {urduSymbol}
                               </p>
                             )}

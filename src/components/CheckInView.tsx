@@ -267,6 +267,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ embedding: probeEmbedding }),
+            signal: AbortSignal.timeout(20000),
           });
 
           if (response.ok) {
@@ -289,7 +290,16 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
               }
               return;
             }
+            // Server verdict is authoritative: a no-match/ambiguous answer
+            // must NOT fall through to the stale offline cache.
+            cyberSound.playSecurityAlarm();
+            setStatus('not_registered');
+            return;
           }
+          // Non-OK server answer is also a verdict, not a transport failure.
+          cyberSound.playSecurityAlarm();
+          setStatus('not_registered');
+          return;
         } catch (netErr) {
           console.warn('Network matching unreachable, using offline biometric database:', netErr);
         }
@@ -408,7 +418,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
         try {
           const res = await detectFastLandmarks(videoRef.current);
 
-          if (isSubscribed && res) {
+          if (isSubscribed && res && res.faceCount > 0) {
             setFacePresent(true);
             setCurrentLandmarks(res.landmarks);
             setCurrentBox(res.box || null);
@@ -494,7 +504,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
               isLight ? 'bg-white border-slate-200' : 'bg-slate-900 border-slate-800'
             }`}
           >
-            <div className="mx-auto w-16 h-16 rounded-full bg-amber-500/15 text-amber-500 flex items-center justify-center mb-4">
+            <div className="mx-auto w-16 h-16 rounded-full bg-amber-700/15 text-amber-500 flex items-center justify-center mb-4">
               <UserX className="w-8 h-8" />
             </div>
             <h2 className={`text-xl sm:text-2xl font-black ${isLight ? 'text-slate-900' : 'text-white'}`}>
@@ -638,7 +648,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
           autoPlay
           playsInline
           muted
-          className="w-full h-full object-cover transform -scale-x-100"
+          aria-label="Camera preview" className="w-full h-full object-cover transform -scale-x-100"
         />
 
         {/* Visual Biometric Mesh Canvas */}
@@ -659,7 +669,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
         {/* Oval Alignment Guide */}
         <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
           <div
-            className={`w-52 sm:w-64 h-72 sm:h-88 rounded-[50%] border-2 transition-all duration-300 ${
+            className={`h-[86%] aspect-[3/4] w-auto max-w-[80%] rounded-[50%] border-2 transition-all duration-300 ${
               blinkFlash
                 ? 'border-emerald-400 shadow-[0_0_40px_rgba(52,211,153,0.8)] scale-105'
                 : facePresent
@@ -856,7 +866,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
 
       {/* 4. PENDING APPROVAL MODAL */}
       {status === 'pending_approval' && matchedVoter && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fade-in">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fade-in">
           <div className={`w-full max-w-md rounded-3xl p-6 sm:p-8 border-4 text-center shadow-2xl ${isLight ? 'bg-white border-amber-500 text-slate-900' : 'bg-slate-900 border-amber-500 text-white'}`}>
             <h2 className="text-xl sm:text-2xl font-black font-display text-amber-600 dark:text-amber-400">
               {isUrdu ? 'رجسٹریشن منظوری کے منتظر ہے' : 'Registration Pending Approval'}
@@ -868,7 +878,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
                 : 'Your registration is still awaiting officer approval. Voting opens after approval.'}
             </p>
             <div className="mt-6">
-              <button onClick={handleBackToKiosk} className="w-full py-3.5 px-6 rounded-2xl bg-amber-600 hover:bg-amber-500 text-white font-black text-sm sm:text-base shadow-lg transition cursor-pointer">
+              <button onClick={handleBackToKiosk} className="w-full py-3.5 px-6 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white font-black text-sm sm:text-base shadow-lg transition cursor-pointer">
                 {isUrdu ? 'واپس جائیں' : 'Back to Kiosk'}
               </button>
             </div>
@@ -878,7 +888,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
 
       {/* 5. REGISTRATION REJECTED MODAL */}
       {status === 'registration_rejected' && matchedVoter && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fade-in">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fade-in">
           <div className={`w-full max-w-md rounded-3xl p-6 sm:p-8 border-4 text-center shadow-2xl ${isLight ? 'bg-white border-rose-500 text-slate-900' : 'bg-slate-900 border-rose-500 text-white'}`}>
             <h2 className="text-xl sm:text-2xl font-black font-display text-rose-600 dark:text-rose-400">
               {isUrdu ? 'رجسٹریشن مسترد کر دی گئی' : 'Registration Rejected'}
@@ -900,7 +910,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
 
       {/* 6. LIVENESS FAILED MODAL */}
       {status === 'liveness_failed' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fade-in">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fade-in">
           <div className={`w-full max-w-md rounded-3xl p-6 sm:p-8 border-4 text-center shadow-2xl ${isLight ? 'bg-white border-rose-500 text-slate-900' : 'bg-slate-900 border-rose-500 text-white'}`}>
             <h2 className="text-xl sm:text-2xl font-black font-display text-rose-600 dark:text-rose-400">
               {isUrdu ? 'زندہ ہونے کی تصدیق ناکام' : 'Liveness Check Failed'}

@@ -19,11 +19,9 @@ import {
   X,
   Info,
   CreditCard,
-  Zap,
   Upload,
   Image as ImageIcon,
   Printer,
-  FileText,
 } from 'lucide-react';
 import {
   detectFastLandmarks,
@@ -76,12 +74,12 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
   const [voterName, setVoterName] = useState<string>('');
   const [voterCnic, setVoterCnic] = useState<string>('');
   const [fatherName, setFatherName] = useState<string>('');
-  const [gender, setGender] = useState<'Male' | 'Female' | 'Transgender'>('Male');
+  const [gender, setGender] = useState<'Male' | 'Female' | 'Transgender' | ''>('');
   const [dob, setDob] = useState<string>('');
-  const [province, setProvince] = useState<string>('Punjab');
-  const [district, setDistrict] = useState<string>('Lahore (NA-127)');
-  const [constituency, setConstituency] = useState<string>('NA-127 (Lahore-XI)');
-  const [pollingStation, setPollingStation] = useState<string>('Govt. Model High School, Booth #01');
+  const [province, setProvince] = useState<string>('');
+  const [district, setDistrict] = useState<string>('');
+  const [constituency, setConstituency] = useState<string>('');
+  const [pollingStation, setPollingStation] = useState<string>('');
   const [electoralBlockCode, setElectoralBlockCode] = useState<string>('');
   const [familyTreeNo, setFamilyTreeNo] = useState<string>('');
   const [nadraVerified, setNadraVerified] = useState<boolean>(false);
@@ -256,13 +254,17 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
       }
     };
 
-    if (step === 'scan_face' && !enrolledVoter) {
-      intervalId = setInterval(trackFace, 45);
-    }
-
-    return () => {
-      if (intervalId) clearInterval(intervalId);
+    let cancelled = false;
+    const loop = async () => {
+      while (!cancelled) {
+        const t0 = performance.now();
+        await trackFace();
+        const wait = Math.max(0, 90 - (performance.now() - t0));
+        await new Promise((r) => setTimeout(r, wait));
+      }
     };
+    if (step === 'scan_face' && !enrolledVoter) { loop(); }
+    return () => { cancelled = true; if (intervalId) clearInterval(intervalId); };
   }, [step, enrolledVoter]);
 
   // Step 1 -> Step 2: Validate name and proceed to optical scan
@@ -377,8 +379,8 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
         if (response.status === 409) {
           cyberSound.playSecurityAlarm();
           setDuplicateConflict({
-            existingVoter: data.existingVoter || { id: 0, name: 'Registered Subject' },
-            similarity: data.similarity || 0.94,
+            existingVoter: data.existingVoter || { id: 0, name: 'Existing voter (details not reported)' },
+            similarity: data.similarity ,
             distance: data.distance,
             embedding: descriptorResult.embedding,
             snapshot,
@@ -489,8 +491,8 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
         if (response.status === 409) {
           cyberSound.playSecurityAlarm();
           setDuplicateConflict({
-            existingVoter: data.existingVoter || { id: 0, name: 'Registered Subject' },
-            similarity: data.similarity || 0.94,
+            existingVoter: data.existingVoter || { id: 0, name: 'Existing voter (details not reported)' },
+            similarity: data.similarity ,
             distance: data.distance,
             embedding: uploadedDescriptor,
             snapshot: uploadedImagePreview,
@@ -551,12 +553,12 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
     setVoterName('');
     setVoterCnic('');
     setFatherName('');
-    setGender('Male');
+    setGender('');
     setDob('');
-    setProvince('Punjab');
-    setDistrict('Lahore (NA-127)');
-    setConstituency('NA-127 (Lahore-XI)');
-    setPollingStation('Govt. Model High School, Booth #01');
+    setProvince('');
+    setDistrict('');
+    setConstituency('');
+    setPollingStation('');
     setElectoralBlockCode('');
     setFamilyTreeNo('');
     setNadraVerified(false);
@@ -608,7 +610,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                 : 'bg-slate-900 hover:bg-slate-800 border-cyan-800 hover:border-cyan-400 text-cyan-300'
             }`}
           >
-            <Users className={`w-3.5 h-3.5 ${isLight ? 'text-cyan-700' : 'text-cyan-400'}`} />
+            <Users className={`w-3.5 h-3.5 ${isLight ? 'text-cyan-700' : 'text-cyan-700'}`} />
             <span>{isUrdu ? 'رجسٹرڈ ووٹرز' : 'Registered Voters'} ({registeredVoters.length})</span>
           </button>
 
@@ -669,8 +671,8 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
               </button>
             </div>
           </div>
-          <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-300 flex items-start space-x-2">
-            <Info className="w-3.5 h-3.5 text-cyan-400 shrink-0 mt-0.5" />
+          <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-600 flex items-start space-x-2">
+            <Info className="w-3.5 h-3.5 text-cyan-700 shrink-0 mt-0.5" />
             <span>To allow camera: click the lock/site settings icon (🔒) beside the browser address bar, set Camera to <strong>Allow</strong>, then click Retry Permission. Live optical capture is required to preserve electoral integrity.</span>
           </div>
         </div>
@@ -716,7 +718,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                 />
               )}
               <div className="space-y-1 min-w-0 flex-1">
-                <div className={`text-2xl font-black ${isLight ? 'text-blue-700' : 'text-cyan-400'}`}>#{enrolledVoter.id}</div>
+                <div className={`text-2xl font-black ${isLight ? 'text-blue-700' : 'text-cyan-700'}`}>#{enrolledVoter.id}</div>
                 <div className={`text-lg font-black truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>{enrolledVoter.name}</div>
                 
                 {enrolledVoter.cnic && (
@@ -756,10 +758,10 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                 className={`px-6 py-3.5 rounded-xl font-bold text-xs border flex items-center justify-center space-x-2 cursor-pointer transition ${
                   isLight
                     ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
-                    : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-700'
+                    : 'bg-slate-900 hover:bg-slate-800 text-slate-600 border-slate-700'
                 }`}
               >
-                <Fingerprint className={`w-4 h-4 ${isLight ? 'text-blue-700' : 'text-cyan-400'}`} />
+                <Fingerprint className={`w-4 h-4 ${isLight ? 'text-blue-700' : 'text-cyan-700'}`} />
                 <span>{isUrdu ? '128-D ویکٹر دیکھیں' : 'View 128-D Vector'}</span>
               </button>
             )}
@@ -770,10 +772,10 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
               className={`px-6 py-3.5 rounded-xl font-bold text-xs border flex items-center justify-center space-x-2 cursor-pointer transition ${
                 isLight
                   ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
-                  : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-700'
+                  : 'bg-slate-900 hover:bg-slate-800 text-slate-600 border-slate-700'
               }`}
             >
-              <UserPlus className={`w-4 h-4 ${isLight ? 'text-blue-700' : 'text-cyan-400'}`} />
+              <UserPlus className={`w-4 h-4 ${isLight ? 'text-blue-700' : 'text-cyan-700'}`} />
               <span>{isUrdu ? 'نیا ووٹر رجسٹر کریں' : 'Register Another Voter'}</span>
             </button>
 
@@ -818,7 +820,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                 <UserCheck className="w-6 h-6" />
               </div>
               <div>
-                <span className={`text-[10px] font-bold uppercase tracking-widest ${isLight ? 'text-cyan-700' : 'text-cyan-400'}`}>
+                <span className={`text-[10px] font-bold uppercase tracking-widest ${isLight ? 'text-cyan-700' : 'text-cyan-700'}`}>
                   STEP 01 // CITIZEN CREDENTIALS
                 </span>
                 <h2 className={`text-xl font-black uppercase tracking-wider font-display ${isLight ? 'text-slate-900' : 'text-white'}`}>
@@ -827,7 +829,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
               </div>
             </div>
 
-            <p className={`text-xs mb-6 leading-relaxed ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
+            <p className={`text-xs mb-6 leading-relaxed ${isLight ? 'text-slate-600' : 'text-slate-600'}`}>
               Specify the legal identity of the citizen to be enrolled. You can scan their Pakistani CNIC barcode
               directly using the webcam (no hardware scanner needed) or enter the credentials manually.
             </p>
@@ -844,10 +846,10 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                     <CreditCard className="w-5 h-5" />
                   </div>
                   <div>
-                    <div className="text-xs font-black uppercase tracking-wider text-cyan-400">
+                    <div className="text-xs font-black uppercase tracking-wider text-cyan-700">
                       IN-BROWSER CNIC BARCODE / QR SCANNER
                     </div>
-                    <div className="text-[11px] text-slate-300 mt-0.5">
+                    <div className="text-[11px] text-slate-600 mt-0.5">
                       Zero extra hardware — uses existing kiosk camera to read NADRA CNIC barcodes &amp; auto-fill details.
                     </div>
                   </div>
@@ -888,7 +890,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                     setGender(getGenderFromCNIC(formatted));
                   }
                 }}
-                placeholder="35201-9482715-3"
+                placeholder="XXXXX-XXXXXXX-X" dir="ltr" inputMode="numeric"
                 className={`w-full px-5 py-3.5 rounded-xl border-2 font-mono text-base focus:outline-none transition ${
                   isLight
                     ? 'bg-slate-50 border-slate-300 text-slate-900 placeholder-slate-400 focus:border-cyan-600 focus:bg-white focus:shadow-md'
@@ -905,10 +907,9 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
               <input
                 id="voter-name-input"
                 type="text"
-                autoFocus
                 value={voterName}
                 onChange={(e) => setVoterName(e.target.value)}
-                placeholder="e.g. Eleanor Vance, Senator Marcus Cole, Muhammad Tariq"
+                placeholder="e.g. Muhammad Tariq"
                 className={`w-full px-5 py-3.5 rounded-xl border-2 font-mono text-base focus:outline-none transition ${
                   isLight
                     ? 'bg-slate-50 border-slate-300 text-slate-900 placeholder-slate-400 focus:border-cyan-600 focus:bg-white focus:shadow-md'
@@ -952,6 +953,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                         : 'bg-slate-950 border-cyan-900 text-white'
                     }`}
                   >
+                    <option value="">Select gender</option>
                     <option value="Male">Male (مرد)</option>
                     <option value="Female">Female (عورت)</option>
                     <option value="Transgender">Transgender (خواجہ سرا)</option>
@@ -978,7 +980,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                 type="button"
                 onClick={() => setShowAdvancedFields(!showAdvancedFields)}
                 className={`text-xs font-bold flex items-center space-x-2 py-1.5 transition cursor-pointer ${
-                  isLight ? 'text-cyan-700 hover:text-cyan-800' : 'text-cyan-400 hover:text-cyan-300'
+                  isLight ? 'text-cyan-700 hover:text-cyan-800' : 'text-cyan-700 hover:text-cyan-300'
                 }`}
               >
                 <span>{showAdvancedFields ? '▲ HIDE ELECTORAL ROLL DETAILS' : '▼ VIEW / EDIT NADRA ELECTORAL LOCATION & CONSTITUENCY'}</span>
@@ -1077,7 +1079,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
 
                   {/* Officer attestation: only check this after actually
                       seeing the voter's CNIC (scan sets it automatically). */}
-                  <label className={`mt-3 flex items-center space-x-2 text-xs font-bold cursor-pointer ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
+                  <label className={`mt-3 flex items-center space-x-2 text-xs font-bold cursor-pointer ${isLight ? 'text-slate-700' : 'text-slate-600'}`}>
                     <input
                       type="checkbox"
                       checked={nadraVerified}
@@ -1094,16 +1096,16 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
             <div className={`p-4 rounded-xl border text-xs space-y-2 mb-6 ${
               isLight ? 'bg-slate-50 border-slate-200 text-slate-700' : 'bg-slate-950/80 border-white/10 text-slate-400'
             }`}>
-              <div className={`font-bold flex items-center space-x-1.5 text-[11px] uppercase tracking-wider ${isLight ? 'text-slate-800' : 'text-slate-300'}`}>
-                <ShieldCheck className={`w-4 h-4 ${isLight ? 'text-cyan-700' : 'text-cyan-400'}`} />
+              <div className={`font-bold flex items-center space-x-1.5 text-[11px] uppercase tracking-wider ${isLight ? 'text-slate-800' : 'text-slate-600'}`}>
+                <ShieldCheck className={`w-4 h-4 ${isLight ? 'text-cyan-700' : 'text-cyan-700'}`} />
                 <span>ENROLLMENT SEQUENCE:</span>
               </div>
-              <div className={`flex items-center space-x-2 ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
-                <span className={`font-bold ${isLight ? 'text-cyan-700' : 'text-cyan-400'}`}>1.</span>
+              <div className={`flex items-center space-x-2 ${isLight ? 'text-slate-700' : 'text-slate-600'}`}>
+                <span className={`font-bold ${isLight ? 'text-cyan-700' : 'text-cyan-700'}`}>1.</span>
                 <span>Type and confirm the legal name of the person being registered.</span>
               </div>
-              <div className={`flex items-center space-x-2 ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
-                <span className={`font-bold ${isLight ? 'text-cyan-700' : 'text-cyan-400'}`}>2.</span>
+              <div className={`flex items-center space-x-2 ${isLight ? 'text-slate-700' : 'text-slate-600'}`}>
+                <span className={`font-bold ${isLight ? 'text-cyan-700' : 'text-cyan-700'}`}>2.</span>
                 <span>Position the designated person in front of the camera and click Scan.</span>
               </div>
             </div>
@@ -1120,9 +1122,9 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
             <button
               id="proceed-to-scan-btn"
               type="submit"
-              disabled={!voterName.trim()}
+              disabled={!voterName.trim() || voterCnic.replace(/\D/g,'').length !== 13}
               className={`w-full py-4 rounded-xl font-mono font-bold text-sm uppercase tracking-wider flex items-center justify-center space-x-2 shadow-xl transition-all cursor-pointer ${
-                !voterName.trim()
+                (!voterName.trim() || voterCnic.replace(/\D/g,'').length !== 13)
                   ? isLight
                     ? 'bg-slate-200 text-slate-400 border border-slate-300 cursor-not-allowed'
                     : 'bg-slate-950 text-slate-600 border border-slate-800 cursor-not-allowed'
@@ -1150,7 +1152,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                 {captureMode === 'camera' ? <Camera className="w-5 h-5" /> : <Upload className="w-5 h-5" />}
               </div>
               <div>
-                <span className={`text-[10px] font-bold uppercase tracking-widest ${isLight ? 'text-cyan-700' : 'text-cyan-400'}`}>
+                <span className={`text-[10px] font-bold uppercase tracking-widest ${isLight ? 'text-cyan-700' : 'text-cyan-700'}`}>
                   STEP 02 // BIOMETRIC ENROLLMENT PROTOCOL
                 </span>
                 <div className={`text-lg font-black flex items-center space-x-2 ${isLight ? 'text-slate-900' : 'text-white'}`}>
@@ -1214,7 +1216,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                 className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center space-x-1.5 transition cursor-pointer ${
                   isLight
                     ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
-                    : 'bg-slate-950 hover:bg-slate-800 text-slate-300 hover:text-white border-slate-700'
+                    : 'bg-slate-950 hover:bg-slate-800 text-slate-600 hover:text-white border-slate-700'
                 }`}
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
@@ -1342,7 +1344,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                   <h2 className={`text-sm font-bold tracking-wider uppercase mb-3 flex items-center space-x-2 font-display ${
                     isLight ? 'text-slate-900' : 'text-white'
                   }`}>
-                    <Scan className={`w-4 h-4 ${isLight ? 'text-cyan-700' : 'text-cyan-400'}`} />
+                    <Scan className={`w-4 h-4 ${isLight ? 'text-cyan-700' : 'text-cyan-700'}`} />
                     <span>OPTICAL RETICLE CAPTURE</span>
                   </h2>
 
@@ -1360,7 +1362,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                       <span className={isLight ? 'text-slate-800' : 'text-slate-200'}>Legal identity confirmed: {voterName}</span>
                     </div>
                     <div className="flex items-center space-x-2">
-                      <span className={isLight ? 'text-cyan-700 font-bold' : 'text-cyan-400'}>&bull;</span>
+                      <span className={isLight ? 'text-cyan-700 font-bold' : 'text-cyan-700'}>&bull;</span>
                       <span>Live 128-D facial embedding synthesized on capture</span>
                     </div>
                   </div>
@@ -1377,7 +1379,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                           <p className="text-xs text-amber-200/90 leading-relaxed">
                             Captured face is{' '}
                             <span className="font-bold text-white underline">
-                              {(duplicateConflict.similarity * 100).toFixed(1)}% similar
+                              {typeof duplicateConflict.similarity==='number' ? `${(duplicateConflict.similarity*100).toFixed(1)}% similar` : 'similarity not reported'}
                             </span>{' '}
                             to registered voter{' '}
                             <span className="font-bold text-amber-300">
@@ -1425,7 +1427,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                     disabled={isCapturing || faceCount !== 1 || !fullFaceValidation?.isValidFullFace}
                     className={`w-full py-4 rounded-xl font-mono font-bold text-xs uppercase tracking-wider flex items-center justify-center space-x-2 shadow-xl transition-all ${
                       isCapturing
-                        ? 'bg-cyan-950 text-cyan-400 border border-cyan-700 cursor-not-allowed'
+                        ? 'bg-cyan-950 text-cyan-700 border border-cyan-700 cursor-not-allowed'
                         : faceCount !== 1
                         ? isLight
                           ? 'bg-slate-200 text-slate-500 border border-slate-300 cursor-not-allowed'
@@ -1437,7 +1439,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                   >
                     {isCapturing ? (
                       <>
-                        <RefreshCw className="w-4 h-4 animate-spin text-cyan-400" />
+                        <RefreshCw className="w-4 h-4 animate-spin text-cyan-700" />
                         <span>PROCESSING LIVE BIOMETRICS...</span>
                       </>
                     ) : faceCount !== 1 ? (
@@ -1563,7 +1565,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                         </div>
                         <div className="flex items-center justify-between">
                           <span className="font-bold">CNIC:</span>
-                          <span className="font-mono">{voterCnic || 'Auto-generated'}</span>
+                          <span className="font-mono">{voterCnic || 'Not recorded'}</span>
                         </div>
                         <div className="flex items-center justify-between">
                           <span className="font-bold">VECTOR STATUS:</span>
@@ -1594,7 +1596,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                           <p className="text-xs text-amber-200/90 leading-relaxed">
                             Uploaded photo is{' '}
                             <span className="font-bold text-white underline">
-                              {(duplicateConflict.similarity * 100).toFixed(1)}% similar
+                              {typeof duplicateConflict.similarity==='number' ? `${(duplicateConflict.similarity*100).toFixed(1)}% similar` : 'similarity not reported'}
                             </span>{' '}
                             to registered voter{' '}
                             <span className="font-bold text-amber-300">
@@ -1666,7 +1668,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
 
       {/* Enrolled Voters Quick Management Modal */}
       {isVotersModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in">
           <div className={`w-full max-w-2xl border-2 rounded-2xl shadow-2xl flex flex-col max-h-[85vh] overflow-hidden ${
             isLight
               ? 'bg-white border-slate-300'
@@ -1686,7 +1688,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                   <h3 className={`text-sm font-bold uppercase tracking-wider font-display ${isLight ? 'text-slate-900' : 'text-white'}`}>
                     ENROLLED VOTERS REGISTRY
                   </h3>
-                  <p className={`text-[11px] ${isLight ? 'text-cyan-700 font-medium' : 'text-cyan-400'}`}>
+                  <p className={`text-[11px] ${isLight ? 'text-cyan-700 font-medium' : 'text-cyan-700'}`}>
                     {registeredVoters.length} registered {registeredVoters.length === 1 ? 'subject' : 'subjects'} currently in biometric ledger
                   </p>
                 </div>
@@ -1696,7 +1698,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                 type="button"
                 onClick={() => setIsVotersModalOpen(false)}
                 className={`w-8 h-8 rounded-lg flex items-center justify-center transition cursor-pointer ${
-                  isLight ? 'bg-slate-200 hover:bg-slate-300 text-slate-700' : 'bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white'
+                  isLight ? 'bg-slate-200 hover:bg-slate-300 text-slate-700' : 'bg-slate-800 hover:bg-slate-700 text-slate-600 hover:text-white'
                 }`}
               >
                 <X className="w-4 h-4" />
@@ -1730,7 +1732,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                         />
                       ) : (
                         <div className={`w-10 h-10 rounded-lg border flex items-center justify-center font-bold text-xs shrink-0 ${
-                          isLight ? 'bg-cyan-50 border-cyan-400 text-cyan-800' : 'bg-cyan-950 border-cyan-800 text-cyan-400'
+                          isLight ? 'bg-cyan-50 border-cyan-400 text-cyan-800' : 'bg-cyan-950 border-cyan-800 text-cyan-700'
                         }`}>
                           {voter.name.slice(0, 2).toUpperCase()}
                         </div>
@@ -1739,7 +1741,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                         <div className={`text-xs font-bold truncate flex items-center space-x-2 ${isLight ? 'text-slate-900' : 'text-white'}`}>
                           <span>{voter.name}</span>
                           <span className={`text-[10px] px-1.5 py-0.5 rounded border font-mono ${
-                            isLight ? 'bg-slate-200 text-cyan-900 border-slate-300' : 'bg-slate-900 text-cyan-400 border-slate-800'
+                            isLight ? 'bg-slate-200 text-cyan-900 border-slate-300' : 'bg-slate-900 text-cyan-700 border-slate-800'
                           }`}>
                             ID #{voter.id}
                           </span>
