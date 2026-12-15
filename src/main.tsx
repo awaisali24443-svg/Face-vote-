@@ -17,8 +17,6 @@ import '@fontsource/jetbrains-mono/latin-700.css';
 import '@fontsource/jetbrains-mono/latin-800.css';
 import '@fontsource/noto-nastaliq-urdu/arabic-500.css';
 import '@fontsource/noto-nastaliq-urdu/arabic-700.css';
-import '@fontsource/noto-nastaliq-urdu/latin-500.css';
-import '@fontsource/noto-nastaliq-urdu/latin-700.css';
 import './index.css';
 
 // Device Mode (default): /api/* is answered on this device — fully offline demo.

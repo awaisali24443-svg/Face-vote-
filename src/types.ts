@@ -76,6 +76,14 @@ export interface PublicElectionResults {
   unmatchedVotes?: number;
   candidates: PublicCandidateResult[];
   lastUpdated: string;
+  integrity?: BallotIntegrity;
+}
+
+export interface BallotIntegrity {
+  valid: boolean;
+  ballotsChecked: number;
+  brokenAtId?: number;
+  reason?: string;
 }
 
 export interface ElectionConfig {
@@ -95,6 +103,7 @@ export interface BallotStats {
   totalVoted: number;
   turnoutPercentage: number;
   ballotsByChoice: { choice: string; count: number }[];
+  integrity?: BallotIntegrity;
   votersList: Voter[];
   threshold: number;
   config: ElectionConfig;

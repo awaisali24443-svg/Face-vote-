@@ -23,10 +23,11 @@ const AdminView = lazy(() =>
 );
 
 const ViewLoader: React.FC = () => (
-  <div className="w-full flex flex-col items-center justify-center py-24" aria-label="Loading">
+  <div className="w-full flex flex-col items-center justify-center py-24" role="status" aria-label="Loading">
     <div className="w-16 h-16 rounded-3xl bg-gradient-to-br from-emerald-500 to-teal-600 shadow-xl shadow-emerald-600/25 flex items-center justify-center animate-pulse">
       <Vote className="w-8 h-8 text-white" />
     </div>
+    <p className="mt-4 text-sm font-semibold opacity-80">Loading…</p>
   </div>
 );
 
@@ -38,10 +39,15 @@ export default function App() {
   const [ballotToken, setBallotToken] = useState<string | null>(null);
   const [voteRecordedMessage, setVoteRecordedMessage] = useState<string | null>(null);
 
-  // Pre-load face-api models on initial mount for instant camera readiness
+  // Pre-load face models when the browser is idle, so first paint of the
+  // kiosk is not competing with a ~7 MB model download.
   useEffect(() => {
-    loadFaceApiModels().catch((err) => console.warn('Model initialization notice:', err));
+    const load = () => loadFaceApiModels().catch((err) => console.warn('Model initialization notice:', err));
+    const ric = (window as any).requestIdleCallback as undefined | ((cb: () => void, o?: object) => number);
+    if (ric) { const id = ric(load, { timeout: 4000 }); return () => (window as any).cancelIdleCallback?.(id); }
+    const t = setTimeout(load, 1500); return () => clearTimeout(t);
   }, []);
+  useEffect(() => { window.scrollTo(0, 0); }, [currentTab, activeBallotVoter]);
 
   // No dummy voters: the roll starts empty and the officer enrolls real
   // voters manually. Remove any dummy records left by the earlier demo build.

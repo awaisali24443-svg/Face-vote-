@@ -58,7 +58,7 @@ export const CastVoteKiosk: React.FC<CastVoteKioskProps> = ({
   const isOfflineSavedVote =
     !!lastVoteRecordedMessage &&
     (lastVoteRecordedMessage.startsWith('Offline saved') || lastVoteRecordedMessage.startsWith('آف لائن محفوظ'));
-  const hasSavedData = cachedCandidatesCount > 0 || cachedVotersCount > 0;
+  const hasSavedData = cachedCandidatesCount > 0 && cachedVotersCount > 0;
 
   const handleStart = () => {
     cyberSound.playClick();
@@ -183,7 +183,7 @@ export const CastVoteKiosk: React.FC<CastVoteKioskProps> = ({
 
         {/* ONE quiet status line */}
         <div className={`mt-3 flex items-center gap-2 text-xs font-semibold ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
-          <span className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-500' : hasSavedData ? 'bg-amber-500' : 'bg-rose-500'}`} />
+          <span className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-500' : hasSavedData ? 'bg-amber-700' : 'bg-rose-500'}`} />
           <span>{statusText}</span>
           {(cachedCandidatesCount > 0 || cachedVotersCount > 0) && (
             <span>
@@ -262,7 +262,7 @@ export const CastVoteKiosk: React.FC<CastVoteKioskProps> = ({
 
       {/* SAVED VOTES WAITING FOR OFFICER REVIEW — one slim line, only when it matters */}
       {pendingVotesCount > 0 && (
-        <div className="w-full mt-4 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/40 text-amber-600 dark:text-amber-300 text-xs sm:text-sm font-bold flex gap-2.5">
+        <div className="w-full mt-4 p-3 rounded-2xl bg-amber-700/10 border border-amber-500/40 text-amber-600 dark:text-amber-300 text-xs sm:text-sm font-bold flex gap-2.5">
           <Info className="w-5 h-5 shrink-0" />
           <span>
             {isUrdu
@@ -367,7 +367,7 @@ export const CastVoteKiosk: React.FC<CastVoteKioskProps> = ({
           )}
 
           {!inShell && !isOnline && (
-            <div className="mt-4 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/40 text-amber-600 dark:text-amber-300 text-xs sm:text-sm font-bold flex gap-2.5">
+            <div className="mt-4 p-3 rounded-2xl bg-amber-700/10 border border-amber-500/40 text-amber-600 dark:text-amber-300 text-xs sm:text-sm font-bold flex gap-2.5">
               <Info className="w-5 h-5 shrink-0" />
               <span>
                 {isUrdu
@@ -435,7 +435,7 @@ export const CastVoteKiosk: React.FC<CastVoteKioskProps> = ({
 
       {/* SIMPLE INSTALL HELP — used when the browser gives no install prompt */}
       {showInstallHelp && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
           <div className={`w-full max-w-md rounded-3xl border-2 p-6 shadow-2xl ${isLight ? 'bg-white border-blue-200 text-slate-900' : 'bg-slate-900 border-slate-700 text-white'}`}>
             <div className="flex items-start justify-between gap-3">
               <div>
