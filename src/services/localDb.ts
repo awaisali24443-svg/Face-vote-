@@ -47,8 +47,9 @@ function openDb(): Promise<IDBDatabase> {
         if (!db.objectStoreNames.contains('ballots'))
           db.createObjectStore('ballots', { keyPath: 'id', autoIncrement: true });
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
+      req.onblocked = () => reject(new Error('IndexedDB upgrade blocked by another tab — close other FaceVote tabs and reload'));
+      req.onsuccess = () => { const db=req.result; db.onversionchange=()=>{db.close(); dbPromise=null;}; resolve(db); };
+      req.onerror = () => { dbPromise=null; reject(req.error); };
     });
   }
   return dbPromise;
@@ -72,9 +73,12 @@ function tx<T>(
       new Promise<T>((resolve, reject) => {
         const transaction = db.transaction(store, mode);
         const request = run(transaction.objectStore(store));
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
-        transaction.onerror = () => reject(transaction.error);
+        let result:any; let reqErr:any;
+        request.onsuccess = () => { result=request.result; };
+        request.onerror = () => { reqErr=request.error; };
+        transaction.oncomplete = () => resolve(result);
+        transaction.onerror = () => reject(reqErr||transaction.error);
+        transaction.onabort = () => reject(reqErr||transaction.error||new Error('IndexedDB transaction aborted'));
       })
   );
 }
@@ -236,12 +240,12 @@ const memoryStores: Record<LocalStoreName, Map<any, any>> = {
 const memoryCounters: Record<string, number> = { voters: 0, ballots: 0 };
 
 export async function localGetAll<T = any>(store: LocalStoreName): Promise<T[]> {
-  if (!idbAvailable()) return Array.from(memoryStores[store].values()) as T[];
+  if (!idbAvailable()) return structuredClone(Array.from(memoryStores[store].values())) as T[];
   return tx<T[]>(store, 'readonly', (os) => os.getAll() as IDBRequest<T[]>);
 }
 
 export async function localGet<T = any>(store: LocalStoreName, key: IDBValidKey): Promise<T | undefined> {
-  if (!idbAvailable()) return memoryStores[store].get(key) as T | undefined;
+  if (!idbAvailable()) { const v=memoryStores[store].get(key); return v===undefined?undefined:structuredClone(v); }
   return tx<T | undefined>(store, 'readonly', (os) => os.get(key) as IDBRequest<T | undefined>);
 }
 

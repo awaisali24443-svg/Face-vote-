@@ -8,6 +8,7 @@ const OFFLINE_VOTES_KEY = 'facevote_pending_offline_votes_v2';
 const RESULTS_STORAGE_KEY = 'facevote_local_results_v1';
 const LAST_SYNC_KEY = 'facevote_last_sync_timestamp';
 const THRESHOLD_STORAGE_KEY = 'facevote_match_threshold';
+let syncInProgress=false;
 
 export interface OfflinePreparationResult {
   candidates: number;
@@ -131,7 +132,7 @@ class OfflineStorageService {
    * officer's threshold is what the offline check enforces.
    */
   public saveThresholdLocally(threshold: number): void {
-    if (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold < 0.1 || threshold > 0.99) {
+    if (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold < 0.6 || threshold > 0.99) {
       return;
     }
     try {
@@ -169,7 +170,7 @@ class OfflineStorageService {
     threshold?: number
   ): { match: boolean; voter: Voter | null; similarity: number; distance: number; reason?: string } {
     const effectiveThreshold =
-      typeof threshold === 'number' && Number.isFinite(threshold) && threshold >= 0.1 && threshold <= 0.99
+      typeof threshold === 'number' && Number.isFinite(threshold) && threshold >= 0.6 && threshold <= 0.99
         ? threshold
         : this.getStoredThreshold();
     if (effectiveThreshold === null) {
@@ -443,9 +444,8 @@ class OfflineStorageService {
       votes.push(newVote);
       localStorage.setItem(OFFLINE_VOTES_KEY, JSON.stringify(votes));
     } catch (err) {
-      console.warn('Error recording offline vote:', err);
+      throw new Error('Could not save offline vote on this device — storage may be full. Vote was NOT recorded.');
     }
-
     return newVote;
   }
 
@@ -480,6 +480,11 @@ class OfflineStorageService {
    * as an error and not dropped.
    */
   public async syncPendingVotesToServer(): Promise<{ syncedCount: number; errors: number; pendingReview: number }> {
+    if(syncInProgress) return {syncedCount:0,errors:0,pendingReview:this.getPendingOfflineVotes().length};
+    syncInProgress=true;
+    try { return await this.syncPendingVotesInner(); } finally { syncInProgress=false; }
+  }
+  private async syncPendingVotesInner(): Promise<{ syncedCount: number; errors: number; pendingReview: number }> {
     const pending = this.getPendingOfflineVotes();
     if (pending.length === 0) {
       return { syncedCount: 0, errors: 0, pendingReview: 0 };
@@ -542,9 +547,9 @@ class OfflineStorageService {
       }
     }
 
-    try {
-      localStorage.setItem(OFFLINE_VOTES_KEY, JSON.stringify(remainingVotes));
-    } catch {}
+    // Merge votes recorded during sync instead of overwriting them.
+    const nowQueued=this.getPendingOfflineVotes().filter(v=>!pending.some(p=>p.id===v.id));
+    localStorage.setItem(OFFLINE_VOTES_KEY, JSON.stringify([...remainingVotes,...nowQueued]));
 
     return { syncedCount, errors, pendingReview };
   }

@@ -22,6 +22,7 @@ import {
   getConfigValue,
   setConfigValue,
   verifyAdminPin,
+  verifyBallotChain,
 } from './db.ts';
 import { extractCandidateFromImage, extractCNICFromImage } from './geminiService.ts';
 
@@ -43,7 +44,7 @@ async function ensureThresholdLoaded(): Promise<void> {
     thresholdLoadPromise = (async () => {
       const stored = await getConfigValue('matchThreshold');
       const parsed = stored ? Number(stored) : NaN;
-      if (Number.isFinite(parsed) && parsed >= 0.1 && parsed <= 0.99) matchingThreshold = parsed;
+      if (Number.isFinite(parsed) && parsed >= 0.6 && parsed <= 0.99) matchingThreshold = parsed;
       thresholdLoaded = true;
     })().catch(() => {
       // Keep the default; a later request retries the load.
@@ -83,7 +84,7 @@ async function requireAdmin(req: Request, res: Response, next: () => void) {
     next();
     return;
   }
-  recordPinFailure(ip);
+  if (req.header('x-admin-pin')) recordPinFailure(ip);
   res.status(401).json({
     error: 'Admin authorization required: officer PIN missing or invalid',
   });
@@ -103,6 +104,7 @@ const PIN_FAILURE_WINDOW_MS = 10 * 60 * 1000;
 const PIN_LOCKOUT_MS = 5 * 60 * 1000;
 const pinFailures = new Map<string, { count: number; firstAt: number; lockedUntil: number }>();
 function pinVerifyBlocked(ip: string): boolean {
+  for (const [k,v] of pinFailures) if (Date.now()-v.firstAt>PIN_FAILURE_WINDOW_MS && Date.now()>=v.lockedUntil) pinFailures.delete(k);
   const rec = pinFailures.get(ip);
   return !!rec && Date.now() < rec.lockedUntil;
 }
@@ -164,6 +166,7 @@ const ballotTokenSweep = setInterval(() => {
 ballotTokenSweep.unref();
 
 function issueBallotToken(voterId: number): string {
+  for (const [old,entry] of ballotTokens) if (entry.voterId===voterId) ballotTokens.delete(old); // revoke prior tokens
   const token = crypto.randomBytes(32).toString('hex');
   if (ballotTokens.size >= BALLOT_TOKEN_MAX) {
     const now = Date.now();
@@ -226,7 +229,7 @@ router.post('/cnic/extract', requireAdmin, async (req: Request, res: Response) =
     });
   } catch (err: any) {
     console.error('CNIC extraction error:', err);
-    res.status(500).json({ error: err.message || 'Failed to extract CNIC data' });
+    res.status(500).json({ error: 'Failed to extract CNIC data' });
   }
 });
 
@@ -247,7 +250,7 @@ router.get('/config', async (_req: Request, res: Response) => {
       approved_voters: allVoters.filter((v) => v.approval_status === 'approved').length,
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Failed to fetch config' });
+    res.status(500).json({ error: 'Failed to fetch config' });
   }
 });
 
@@ -255,8 +258,8 @@ router.get('/config', async (_req: Request, res: Response) => {
 router.post('/admin/threshold', async (req: Request, res: Response) => {
   try {
     const threshold = req.body?.threshold;
-    if (typeof threshold !== 'number' || threshold < 0.1 || threshold > 0.99) {
-      res.status(400).json({ error: 'Threshold must be a number between 0.1 and 0.99' });
+    if (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold < 0.6 || threshold > 0.99) {
+      res.status(400).json({ error: 'Threshold must be a number between 0.6 and 0.99' });
       return;
     }
     matchingThreshold = Number(threshold.toFixed(2));
@@ -288,7 +291,7 @@ router.post('/admin/config', async (req: Request, res: Response) => {
     const { adminPin: _pin, ...safeConfig } = updated;
     res.json({ success: true, config: safeConfig });
   } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Failed to update election config' });
+    res.status(500).json({ error: 'Failed to update election config' });
   }
 });
 
@@ -300,7 +303,7 @@ router.get('/candidates', async (_req: Request, res: Response) => {
     const candidates = await getCandidates();
     res.json({ candidates });
   } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Failed to load candidates' });
+    res.status(500).json({ error: 'Failed to load candidates' });
   }
 });
 
@@ -385,7 +388,7 @@ router.post('/admin/candidates/extract-from-image', async (req: Request, res: Re
     });
   } catch (err: any) {
     console.error('Candidate image extraction failed:', err);
-    res.status(500).json({ error: err.message || 'Failed to extract candidate from image' });
+    res.status(500).json({ error: 'Failed to extract candidate from image' });
   }
 });
 
@@ -444,11 +447,15 @@ router.post('/voters/enroll', requireAdmin, async (req: Request, res: Response) 
       res.status(400).json({ error: 'Biometric embedding must be exactly 128 finite numbers' });
       return;
     }
+    if (Array.isArray(embedding) && embedding.length === 128) {
+      const norm = Math.sqrt(embedding.reduce((a: number, v: number) => a + v * v, 0));
+      if (!(norm >= 0.5 && norm <= 2)) { res.status(400).json({ error: 'Biometric embedding is not a valid face signature' }); return; }
+    }
 
     // Field validation. An empty embedding stays allowed by design
     // (CNIC-first enrolment); only the fields below are validated here.
     if (cnic !== undefined && cnic !== null && cnic !== '') {
-      if (typeof cnic !== 'string' || cnic.replace(/\D/g, '').length !== 13) {
+      if (typeof cnic !== 'string' || !/^\d{5}-?\d{7}-?\d$/.test(cnic.trim())) {
         res.status(400).json({ error: 'CNIC must be 13 digits when supplied' });
         return;
       }
@@ -490,7 +497,7 @@ router.post('/voters/enroll', requireAdmin, async (req: Request, res: Response) 
 
       // Optional facial vector duplicate check if provided
       if (Array.isArray(embedding) && embedding.length > 0) {
-        const DUPLICATE_THRESHOLD = 0.94;
+        const DUPLICATE_THRESHOLD = 0.82; // aligned with match threshold: same person cannot enroll twice
         const existingMatch = await findClosestVoter(embedding, DUPLICATE_THRESHOLD);
         if (existingMatch.match && existingMatch.voter) {
           const err: any = new Error(
@@ -561,7 +568,7 @@ router.post('/voters/enroll', requireAdmin, async (req: Request, res: Response) 
       });
       return;
     }
-    res.status(500).json({ error: err.message || 'Internal server error during enrollment' });
+    res.status(500).json({ error: 'Internal server error during enrollment' });
   }
 });
 
@@ -585,7 +592,7 @@ router.get('/voters', requireAdmin, async (req: Request, res: Response) => {
     // for the officer's explicit backup/export.
     res.json({ voters: voters.map(({ embedding: _embedding, ...voter }) => voter) });
   } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Failed to fetch voters list' });
+    res.status(500).json({ error: 'Failed to fetch voters list' });
   }
 });
 
@@ -611,7 +618,7 @@ router.post('/admin/voters/bulk-approve', async (_req: Request, res: Response) =
     await bulkApprovePending();
     res.json({ success: true, message: 'All pending voters have been approved' });
   } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Failed to bulk approve voters' });
+    res.status(500).json({ error: 'Failed to bulk approve voters' });
   }
 });
 
@@ -634,14 +641,19 @@ router.get('/admin/voters', async (req: Request, res: Response) => {
     // for the officer's explicit backup/export.
     res.json({ voters: voters.map(({ embedding: _embedding, ...voter }) => voter) });
   } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Failed to fetch voters list' });
+    res.status(500).json({ error: 'Failed to fetch voters list' });
   }
 });
 
 // ============================================================
 // CHECK-IN BIOMETRIC MATCHING API
 // ============================================================
+const matchAttempts = new Map<string,{count:number;windowStart:number}>();
 const handleBiometricMatch = async (req: Request, res: Response) => {
+  const ip=req.ip||'unknown'; const now=Date.now();
+  const rec=matchAttempts.get(ip);
+  if(!rec||now-rec.windowStart>60000) matchAttempts.set(ip,{count:1,windowStart:now});
+  else if(++rec.count>30){res.status(429).json({error:'Too many face-match attempts. Wait a minute and try again.'});return;}
   try {
     const rawEmbedding =
       req.body.embedding ||
@@ -711,7 +723,7 @@ const handleBiometricMatch = async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     console.error('Matching error:', err);
-    res.status(500).json({ error: err.message || 'Internal server error during face match' });
+    res.status(500).json({ error: 'Internal server error during face match' });
   }
 };
 
@@ -789,6 +801,25 @@ const handleVoteSubmission = async (req: Request, res: Response) => {
 router.post('/ballots/vote', handleVoteSubmission);
 router.post('/ballots/cast', handleVoteSubmission);
 
+// Cast votes are IMMUTABLE: there is deliberately no route to edit or
+// delete a single cast ballot. Any attempt is refused 405, even with the
+// officer PIN. The only way to clear ballots is the officer full reset.
+const ballotImmutable = (_req: Request, res: Response) => {
+  res.status(405).json({ error: 'Cast votes are immutable and cannot be edited or deleted. Results are derived from hash-chained ballot records.' });
+};
+router.put('/ballots/:id', ballotImmutable);
+router.patch('/ballots/:id', ballotImmutable);
+router.delete('/ballots/:id', ballotImmutable);
+router.put('/admin/ballots/:id', ballotImmutable);
+router.patch('/admin/ballots/:id', ballotImmutable);
+router.delete('/admin/ballots/:id', ballotImmutable);
+
+// Public integrity check: anyone can verify no cast vote was changed.
+router.get('/ballots/verify', async (_req: Request, res: Response) => {
+  try { res.json({ integrity: await verifyBallotChain() }); }
+  catch (err: any) { res.status(500).json({ error: 'Integrity check failed' }); }
+});
+
 // ============================================================
 // ADMIN TELEMETRY & STATISTICS API
 // ============================================================
@@ -803,13 +834,14 @@ router.get('/admin/stats', async (_req: Request, res: Response) => {
     });
   } catch (err: any) {
     console.error('Stats error:', err);
-    res.status(500).json({ error: err.message || 'Failed to fetch admin stats' });
+    res.status(500).json({ error: 'Failed to fetch admin stats' });
   }
 });
 
 // Admin reset endpoint
 router.post('/admin/reset', async (req: Request, res: Response) => {
   try {
+    if ((await getElectionConfig()).isBallotLocked) { res.status(403).json({ error: 'Electoral ballot paper is locked — unlock before resetting' }); return; }
     const clearAll = req.body?.clearAll === true;
     await resetDemo(clearAll);
     // A reset wipes ballots / voter voted-flags, so every outstanding
@@ -824,7 +856,7 @@ router.post('/admin/reset', async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     console.error('Reset error:', err);
-    res.status(500).json({ error: err.message || 'Failed to reset demo data' });
+    res.status(500).json({ error: 'Failed to reset demo data' });
   }
 });
 
@@ -838,7 +870,7 @@ router.get('/public/results', async (_req: Request, res: Response) => {
     res.json(results);
   } catch (err: any) {
     console.error('Public results error:', err);
-    res.status(500).json({ error: err.message || 'Failed to fetch public election results' });
+    res.status(500).json({ error: 'Failed to fetch public election results' });
   }
 });
 

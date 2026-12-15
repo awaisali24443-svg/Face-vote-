@@ -4,10 +4,12 @@ import path from 'path';
 import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import { PORTRAIT_1, PORTRAIT_2, PORTRAIT_3, PORTRAIT_4, PORTRAIT_5 } from '../src/services/candidatePhotos';
 
-const DB_DIR = path.resolve(process.cwd(), 'data');
+const DB_DIR = process.env.FACEVOTE_DATA_DIR ? path.resolve(process.env.FACEVOTE_DATA_DIR) : path.resolve(process.cwd(), 'data');
 const DB_FILE = path.join(DB_DIR, 'facevote.sqlite');
 
 let dbInstance: Database | null = null;
+let sqlCtor: any = null;
+let lastPersisted: Buffer | null = null;
 let initPromise: Promise<Database> | null = null;
 
 export interface VoterRecord {
@@ -83,6 +85,14 @@ export interface PublicElectionResults {
   unmatchedVotes: number;
   candidates: PublicCandidateResult[];
   lastUpdated: string;
+  integrity: BallotIntegrity;
+}
+
+export interface BallotIntegrity {
+  valid: boolean;
+  ballotsChecked: number;
+  brokenAtId?: number;
+  reason?: string;
 }
 
 export interface ElectionConfig {
@@ -98,6 +108,24 @@ export interface BallotRecord {
   choice: string;
   cast_at: string;
   receipt_hash?: string;
+  prev_hash?: string;
+  chain_hash?: string;
+}
+
+export const BALLOT_GENESIS_HASH = '0'.repeat(64);
+export function ballotChainHash(prevHash: string, ballotId: number, choice: string, castAt: string, receiptHash: string): string {
+  return createHash('sha256').update(`${prevHash}:${ballotId}:${choice}:${castAt}:${receiptHash}`).digest('hex');
+}
+function verifyBallotRows(rows: {id:number;choice:string;cast_at:string;receipt_hash?:string|null;prev_hash?:string|null;chain_hash?:string|null}[]): BallotIntegrity {
+  let prev = BALLOT_GENESIS_HASH;
+  for (const b of rows) {
+    const receipt = createHash('sha256').update(`${b.id}:${b.choice}:${b.cast_at}`).digest('hex');
+    if (!b.receipt_hash || b.receipt_hash !== receipt) return { valid:false, ballotsChecked:rows.length, brokenAtId:b.id, reason:'receipt_hash mismatch — ballot record was changed after casting' };
+    if (!b.prev_hash || b.prev_hash !== prev) return { valid:false, ballotsChecked:rows.length, brokenAtId:b.id, reason:'prev_hash mismatch — a ballot was inserted, removed or reordered' };
+    if (!b.chain_hash || b.chain_hash !== ballotChainHash(prev,b.id,b.choice,b.cast_at,receipt)) return { valid:false, ballotsChecked:rows.length, brokenAtId:b.id, reason:'chain_hash mismatch — ballot record was changed after casting' };
+    prev = b.chain_hash;
+  }
+  return { valid:true, ballotsChecked:rows.length };
 }
 
 const DEFAULT_CANDIDATES: CandidateRecord[] = [
@@ -187,7 +215,7 @@ export async function getDb(): Promise<Database> {
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
-    const SQL = await initSqlJs();
+    const SQL = await initSqlJs(); sqlCtor = SQL;
 
     if (!fs.existsSync(DB_DIR)) {
       fs.mkdirSync(DB_DIR, { recursive: true });
@@ -200,6 +228,7 @@ export async function getDb(): Promise<Database> {
         // Probe the file: sql.js may accept a corrupt header lazily, so a
         // query is the real test that the database is readable.
         dbInstance.exec(`SELECT name FROM sqlite_master LIMIT 1`);
+        const ic=dbInstance.exec(`PRAGMA integrity_check`); const icv=ic[0]?.values[0]?.[0]; if (icv && icv!=='ok') throw new Error(`SQLite integrity_check failed: ${icv}`);
       } catch (err) {
         // Never silently wipe a corrupt database: preserve it for forensic
         // recovery and only then start fresh.
@@ -218,7 +247,7 @@ export async function getDb(): Promise<Database> {
             renameErr
           );
         }
-        dbInstance = new SQL.Database();
+        throw new Error(`FaceVote database is corrupt and was preserved at ${corruptPath}. Restore a backup before starting — refusing to start a fresh election with the default PIN.`);
       }
     } else {
       dbInstance = new SQL.Database();
@@ -307,7 +336,7 @@ export async function getDb(): Promise<Database> {
       dbInstance.run(`ALTER TABLE voters ADD COLUMN family_tree_no TEXT;`);
     } catch {}
     try {
-      dbInstance.run(`ALTER TABLE voters ADD COLUMN nadra_verified INTEGER DEFAULT 1;`);
+      dbInstance.run(`ALTER TABLE voters ADD COLUMN nadra_verified INTEGER DEFAULT 0;`);
     } catch {}
     try {
       dbInstance.run(`ALTER TABLE candidates ADD COLUMN base_votes INTEGER DEFAULT 0;`);
@@ -330,6 +359,26 @@ export async function getDb(): Promise<Database> {
     try {
       dbInstance.run(`ALTER TABLE ballots ADD COLUMN receipt_hash TEXT;`);
     } catch {}
+    try { dbInstance.run(`ALTER TABLE ballots ADD COLUMN prev_hash TEXT;`); } catch {}
+    try { dbInstance.run(`ALTER TABLE ballots ADD COLUMN chain_hash TEXT;`); } catch {}
+    // Backfill hash chain for ballots cast before immutability existed,
+    // in cast (id) order. Only rows missing chain data are filled; a row
+    // that already has hashes is never rewritten here.
+    try {
+      const rowsRes = dbInstance.exec(`SELECT id, choice, cast_at, receipt_hash, prev_hash, chain_hash FROM ballots ORDER BY id ASC`);
+      const rows = rowsRes.length && rowsRes[0].values ? rowsRes[0].values : [];
+      let prev = BALLOT_GENESIS_HASH;
+      for (const r of rows) {
+        const id = r[0] as number, choice = r[1] as string, castAt = r[2] as string;
+        let receipt = r[3] as string | null;
+        if (!receipt) { receipt = createHash('sha256').update(`${id}:${choice}:${castAt}`).digest('hex'); dbInstance.run(`UPDATE ballots SET receipt_hash=? WHERE id=?`,[receipt,id]); }
+        if (!r[4] || !r[5]) {
+          const chain = ballotChainHash(prev,id,choice,castAt,receipt);
+          dbInstance.run(`UPDATE ballots SET prev_hash=?, chain_hash=? WHERE id=?`,[prev,chain,id]);
+          prev = chain;
+        } else { prev = r[5] as string; }
+      }
+    } catch {}
     try {
       dbInstance.run(`CREATE UNIQUE INDEX IF NOT EXISTS idx_voters_cnic_unique ON voters(cnic) WHERE cnic IS NOT NULL;`);
     } catch {}
@@ -342,12 +391,7 @@ export async function getDb(): Promise<Database> {
       dbInstance.run(`ALTER TABLE candidates ADD COLUMN sign_image_url TEXT;`);
     } catch {}
     try {
-      dbInstance.run(`UPDATE candidates SET base_votes = 0, sign_icon = 'bat', sign_name = 'Cricket Bat (بلہ)' WHERE id = 'cand-1';`);
-      dbInstance.run(`UPDATE candidates SET base_votes = 0, sign_icon = 'tiger', sign_name = 'Tiger (شیر)' WHERE id = 'cand-2';`);
-      dbInstance.run(`UPDATE candidates SET base_votes = 0, sign_icon = 'arrow', sign_name = 'Arrow (تیر)' WHERE id = 'cand-3';`);
-      dbInstance.run(`UPDATE candidates SET base_votes = 0, sign_icon = 'scale', sign_name = 'Scale of Justice (ترازو)' WHERE id = 'cand-4';`);
-      dbInstance.run(`UPDATE candidates SET base_votes = 0, sign_icon = 'eagle', sign_name = 'Eagle of Iqbal (شاہین)' WHERE id = 'cand-5';`);
-    } catch {}
+                                  } catch {}
 
     // Update config to Pakistani General Election if old default
     try {
@@ -362,8 +406,7 @@ export async function getDb(): Promise<Database> {
     // Seed or update Pakistani candidates
     const candCountRes = dbInstance.exec(`SELECT COUNT(*) FROM candidates`);
     const candCount = (candCountRes[0]?.values[0]?.[0] as number) || 0;
-    const hasVance = dbInstance.exec(`SELECT COUNT(*) FROM candidates WHERE name LIKE '%Vance%' OR name LIKE '%Marcus Sterling%'`);
-    const shouldReplaceCandidates = candCount === 0 || ((hasVance[0]?.values[0]?.[0] as number) || 0) > 0;
+    const shouldReplaceCandidates = candCount === 0; // seed only on fresh install; never delete officer candidates on boot
 
     if (shouldReplaceCandidates) {
       dbInstance.run(`DELETE FROM candidates;`);
@@ -470,13 +513,16 @@ export function persistDb(): void {
   try {
     const data = dbInstance.export();
     const buffer = Buffer.from(data);
-    fs.writeFileSync(tmpFile, buffer);
+    const fd=fs.openSync(tmpFile,'w'); try{fs.writeFileSync(fd,buffer); fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
     fs.renameSync(tmpFile, DB_FILE);
+    lastPersisted = buffer;
+    try{const dfd=fs.openSync(DB_DIR,'r'); try{fs.fsyncSync(dfd);}finally{fs.closeSync(dfd);}}catch{}
   } catch (err) {
-    console.error('Error persisting database to disk:', err);
-    try {
-      fs.unlinkSync(tmpFile);
-    } catch {}
+    try { fs.unlinkSync(tmpFile); } catch {}
+    // Roll memory back to the last state that reached disk, so a failed
+    // persist does not leave a counted-but-unsaved vote/enrolment behind.
+    if (lastPersisted && sqlCtor) { try { dbInstance = new sqlCtor.Database(lastPersisted); } catch {} }
+    throw err; // never report success for data that did not reach disk
   }
 }
 
@@ -768,18 +814,12 @@ export async function approveVoter(
   }
 
   const row = voterRes[0].values[0];
-  let emb: number[] = [];
-  try {
-    emb = JSON.parse(row[3] as string);
-  } catch {
-    emb = [];
-  }
 
   return {
     id: row[0] as number,
     name: row[1] as string,
     cnic: (row[2] as string) || undefined,
-    embedding: emb,
+    embedding: [], // never leak biometric embedding in approve response
     photo: (row[4] as string) || undefined,
     approval_status: (row[5] as any) || 'pending',
     has_voted: Boolean(row[6]),
@@ -819,9 +859,8 @@ export async function deleteVoter(id: number): Promise<void> {
 }
 
 export async function getAllVoters(statusFilter?: string): Promise<VoterRecord[]> {
-  if (!statusFilter && cachedVoters) {
-    return cachedVoters;
-  }
+  if (statusFilter && !['all','approved','pending','rejected'].includes(statusFilter)) throw new Error('Invalid status filter');
+  if (!statusFilter && cachedVoters) return cachedVoters.map(v=>({...v,embedding:[...(v.embedding||[])]}));
 
   const db = await getDb();
   let query = `SELECT id, name, cnic, father_name, gender, dob, province, district, constituency, polling_station, electoral_block_code, family_tree_no, nadra_verified, embedding, photo, approval_status, has_voted, enrolled_at, approved_at FROM voters`;
@@ -878,7 +917,7 @@ export async function getAllVoters(statusFilter?: string): Promise<VoterRecord[]
 
 export async function findClosestVoter(
   probeEmbedding: number[],
-  threshold = 0.78
+  threshold = 0.82
 ): Promise<{ voter: VoterRecord | null; similarity: number; secondSimilarity: number; distance: number; match: boolean }> {
   const voters = await getAllVoters();
 
@@ -931,9 +970,9 @@ export async function findClosestVoter(
  * Returns match: false when no registered biometric signature meets the threshold.
  */
 export async function matchVoterByImageOrEmbedding(
-  image?: string,
+  _image?: string,
   embedding?: number[],
-  threshold = 0.78
+  threshold = 0.82
 ): Promise<{ voter: VoterRecord | null; similarity: number; distance: number; match: boolean; ambiguous?: boolean }> {
   const voters = await getAllVoters();
 
@@ -1185,7 +1224,13 @@ export async function prevalidateBallot(voterId: number, choice: string): Promis
   return matchedCandidate;
 }
 
-export async function castBallot(voterId: number, choice: string): Promise<BallotRecord> {
+let castQueue: Promise<unknown> = Promise.resolve();
+export function castBallot(voterId: number, choice: string): Promise<BallotRecord> {
+  const run = castQueue.then(()=>castBallotInner(voterId,choice));
+  castQueue = run.catch(()=>{});
+  return run;
+}
+async function castBallotInner(voterId: number, choice: string): Promise<BallotRecord> {
   const db = await getDb();
 
   // Re-validate inside the writer: a pre-check in the handler is not
@@ -1196,6 +1241,8 @@ export async function castBallot(voterId: number, choice: string): Promise<Ballo
   const castAt = new Date().toISOString();
   let ballotId = 0;
   let receiptHash = '';
+  let prevHash = BALLOT_GENESIS_HASH;
+  let chainHash = '';
 
   // Insert ballot + mark voted inside one transaction, so a failure between
   // the two writes cannot desync the ballot box from the participation ledger.
@@ -1212,10 +1259,17 @@ export async function castBallot(voterId: number, choice: string): Promise<Ballo
     receiptHash = createHash('sha256')
       .update(`${ballotId}:${matchedCandidate}:${castAt}`)
       .digest('hex');
-    db.run(`UPDATE ballots SET receipt_hash = ? WHERE id = ?`, [receiptHash, ballotId]);
+    // 2b. Hash-chain this ballot to every ballot cast before it. Changing,
+    // deleting, inserting or reordering any cast ballot breaks the chain
+    // and verifyBallotChain() reports it. Ballot stays anonymous.
+    const prevRes = db.exec(`SELECT chain_hash FROM ballots WHERE id < ? ORDER BY id DESC LIMIT 1`, [ballotId]);
+    prevHash = (prevRes.length && prevRes[0].values.length && prevRes[0].values[0][0]) ? prevRes[0].values[0][0] as string : BALLOT_GENESIS_HASH;
+    chainHash = ballotChainHash(prevHash, ballotId, matchedCandidate, castAt, receiptHash);
+    db.run(`UPDATE ballots SET receipt_hash = ?, prev_hash = ?, chain_hash = ? WHERE id = ?`, [receiptHash, prevHash, chainHash, ballotId]);
 
     // 3. Mark voter as voted in the participation ledger
-    db.run(`UPDATE voters SET has_voted = 1 WHERE id = ?`, [voterId]);
+    db.run(`UPDATE voters SET has_voted = 1 WHERE id = ? AND has_voted = 0`, [voterId]);
+    const ch=db.exec(`SELECT changes() as c`); if (!ch[0]?.values[0]?.[0]) throw new Error('This voter has already voted');
     db.run(`COMMIT;`);
   } catch (txErr) {
     try {
@@ -1232,7 +1286,16 @@ export async function castBallot(voterId: number, choice: string): Promise<Ballo
     choice: matchedCandidate,
     cast_at: castAt,
     receipt_hash: receiptHash,
+    prev_hash: prevHash,
+    chain_hash: chainHash,
   };
+}
+
+export async function verifyBallotChain(): Promise<BallotIntegrity> {
+  const db = await getDb();
+  const res = db.exec(`SELECT id, choice, cast_at, receipt_hash, prev_hash, chain_hash FROM ballots ORDER BY id ASC`);
+  const rows = res.length && res[0].values ? res[0].values.map((r:any[])=>({id:r[0],choice:r[1],cast_at:r[2],receipt_hash:r[3],prev_hash:r[4],chain_hash:r[5]})) : [];
+  return verifyBallotRows(rows as any);
 }
 
 export async function getAdminStats(): Promise<{
@@ -1243,6 +1306,7 @@ export async function getAdminStats(): Promise<{
   totalVoted: number;
   turnoutPercentage: number;
   ballotsByChoice: { choice: string; count: number }[];
+  integrity: BallotIntegrity;
   votersList: {
     id: number;
     name: string;
@@ -1318,6 +1382,7 @@ export async function getAdminStats(): Promise<{
     totalVoted,
     turnoutPercentage,
     ballotsByChoice,
+    integrity: await verifyBallotChain(),
     votersList,
     config,
     candidates,
@@ -1326,14 +1391,13 @@ export async function getAdminStats(): Promise<{
 
 export async function resetDemo(clearAll = false): Promise<void> {
   const db = await getDb();
-  if (clearAll) {
+  db.run(`BEGIN TRANSACTION;`);
+  try {
     db.run(`DELETE FROM ballots;`);
-    db.run(`DELETE FROM voters;`);
-  } else {
-    // Only reset election state (clear ballots and set has_voted to 0)
-    db.run(`DELETE FROM ballots;`);
-    db.run(`UPDATE voters SET has_voted = 0;`);
-  }
+    if (clearAll) db.run(`DELETE FROM voters;`);
+    else db.run(`UPDATE voters SET has_voted = 0;`);
+    db.run(`COMMIT;`);
+  } catch(e){ try{db.run(`ROLLBACK;`);}catch{} throw e; }
   invalidateVotersCache();
   persistDb();
 }
@@ -1437,6 +1501,7 @@ export async function getPublicResults(): Promise<PublicElectionResults> {
     turnoutPercentage,
     unmatchedVotes,
     candidates: formattedCandidates,
+    integrity: await verifyBallotChain(),
     lastUpdated: new Date().toISOString(),
   };
 }

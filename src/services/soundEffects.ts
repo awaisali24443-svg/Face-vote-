@@ -46,33 +46,6 @@ class CyberSoundEngine {
   }
 
   /**
-   * High-tech chime when a blink pulse is validated
-   */
-  playBlinkChime() {
-    const ctx = this.getContext();
-    if (!ctx) return;
-    try {
-      const now = ctx.currentTime;
-      [1046.5, 1318.5].forEach((freq, i) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(freq, now + i * 0.07);
-
-        gain.gain.setValueAtTime(0.06, now + i * 0.07);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.07 + 0.15);
-
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now + i * 0.07);
-        osc.stop(now + i * 0.07 + 0.15);
-      });
-    } catch {
-      // Ignore audio policy
-    }
-  }
-
-  /**
    * Rising sci-fi frequency sweep while calculating 128-D vector
    */
   playScanSweep() {

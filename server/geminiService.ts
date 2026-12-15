@@ -34,9 +34,11 @@ export interface ExtractedCandidateFromImage {
 }
 
 const KNOWN_SYMBOLS = [
+  { id: 'bat', name: 'Cricket Bat (بلہ)', keywords: ['bat','cricket','بلہ'] },
+  { id: 'arrow', name: 'Arrow (تیر)', keywords: ['arrow','teer','تیر'] },
   { id: 'scale', name: 'Scale of Justice (ترازو)', keywords: ['scale', 'justice', 'tarazu', 'ترازو', 'balance'] },
   { id: 'eagle', name: 'Eagle of Iqbal (شاہین)', keywords: ['eagle', 'shaheen', 'falcon', 'hawk', 'شاہین', 'bird'] },
-  { id: 'lion', name: 'Tiger (شیر)', keywords: ['tiger', 'lion', 'sher', 'شیر', 'cheetah', 'leopard'] },
+  { id: 'tiger', name: 'Tiger (شیر)', keywords: ['tiger', 'lion', 'sher', 'شیر', 'cheetah', 'leopard'] },
   { id: 'torch', name: 'Torch of Liberty (مشعل)', keywords: ['torch', 'flame', 'fire', 'mashal', 'مشعل'] },
   { id: 'tree', name: 'Tree of Resilience (درخت)', keywords: ['tree', 'plant', 'darakht', 'درخت'] },
   { id: 'sun', name: 'Rising Sun (سورج)', keywords: ['sun', 'suraj', 'solar', 'dawn', 'سورج'] },
@@ -55,7 +57,9 @@ export async function extractCandidateFromImage(
   imageBase64: string,
   mimeType = 'image/jpeg'
 ): Promise<ExtractedCandidateFromImage> {
+  if (!['image/jpeg','image/png','image/webp'].includes(mimeType)) throw new Error('Unsupported image type');
   const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+  if (cleanBase64.length > 8_000_000 || !/^[A-Za-z0-9+/=\s]+$/.test(cleanBase64)) throw new Error('Invalid or too-large image');
 
   const ai = getAiClient();
 
@@ -68,7 +72,7 @@ Extract all election metadata with maximum accuracy:
 1. Candidate Full Legal Name (in English and Urdu transliteration, e.g. "Barrister Muhammad Ali Khan" / "بیرسٹر محمد علی خان").
 2. Political Party / Coalition (in English and Urdu, e.g. "Pakistan Tehreek-e-Insaf", "Pakistan Muslim League - Nawaz", "Pakistan Peoples Party", "Jamaat-e-Islami", "Independent Candidate (آزاد امیدوار)").
 3. Official Electoral Symbol / Sign: Determine the symbol printed or depicted (e.g. Cricket Bat, Tiger, Arrow, Scale of Justice, Eagle, Lantern, Book, Tractor, Sun, Tree, Rocket, Star, Key, etc.).
-4. sign_icon: Pick the best matching icon ID from this list: ["scale", "eagle", "lion", "torch", "tree", "sun", "rocket", "shield", "anchor", "book", "wheat", "lightbulb", "star", "bell", "key"].
+4. sign_icon: Pick the best matching icon ID from this list: ["bat", "tiger", "arrow", "scale", "eagle", "torch", "tree", "sun", "rocket", "shield", "anchor", "book", "wheat", "lightbulb", "star", "bell", "key"].
 5. Campaign Tagline or Manifesto Slogan in English and Urdu.
 6. A concise 1-sentence analytical summary of what was found in the image.
 
@@ -140,7 +144,7 @@ Output ONLY the structured JSON format adhering to the schema.`;
         tagline: parsed.tagline || '',
         taglineUrdu: parsed.taglineUrdu || undefined,
         summary: parsed.summary || '',
-        confidence: 0.96,
+        confidence: 0,
       };
     } catch (err) {
       console.error('Gemini vision candidate extraction error:', err);
@@ -179,7 +183,9 @@ export async function extractCNICFromImage(
   imageBase64: string,
   mimeType = 'image/jpeg'
 ): Promise<ExtractedCNICData> {
+  if (!['image/jpeg','image/png','image/webp'].includes(mimeType)) throw new Error('Unsupported image type');
   const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+  if (cleanBase64.length > 8_000_000 || !/^[A-Za-z0-9+/=\s]+$/.test(cleanBase64)) throw new Error('Invalid or too-large image');
   const ai = getAiClient();
 
   if (ai) {
@@ -193,7 +199,7 @@ Carefully extract the real text printed on the card:
 3. Name in Urdu (نام): Citizen name in Urdu script if visible.
 4. Father / Husband Name (والد کا نام / شوہر کا نام): Father or husband's full name in English.
 5. Gender: "Male", "Female", or "Transgender" (based on Sex / Gender mark or last digit of CNIC: odd = Male, even = Female).
-6. Date of Birth (تاریخ پیدائش): DD-MM-YYYY format (e.g. "14-08-1995" or "01.01.1990").
+6. Date of Birth (تاریخ پیدائش): YYYY-MM-DD format (e.g. "14-08-1995" or "01.01.1990").
 7. Date of Issue / Expiry if visible.
 8. District / City: Extract the district or city from the address or CNIC prefix.
 9. Province: Determine province from first digit of CNIC (1=KPK, 2=GB/FATA, 3=Punjab, 4=Sindh, 5=Balochistan, 6=Islamabad, 7=AJK).
@@ -225,7 +231,7 @@ Output ONLY a JSON object conforming to the schema. If any field is not legible 
               nameUrdu: { type: Type.STRING, description: 'Full legal name in Urdu script' },
               fatherOrHusbandName: { type: Type.STRING, description: 'Father or husband name' },
               gender: { type: Type.STRING, description: 'Male, Female, or Transgender' },
-              dob: { type: Type.STRING, description: 'Date of birth DD-MM-YYYY' },
+              dob: { type: Type.STRING, description: 'Date of birth YYYY-MM-DD' },
               province: { type: Type.STRING, description: 'Province or administrative territory' },
               district: { type: Type.STRING, description: 'District or Division' },
               constituency: { type: Type.STRING, description: 'National Assembly constituency' },
