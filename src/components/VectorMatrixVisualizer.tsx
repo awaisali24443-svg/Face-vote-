@@ -1,10 +1,9 @@
 import React from 'react';
-import { Cpu, CheckCircle2, XCircle, Sparkles, Hash, Layers } from 'lucide-react';
+import { Cpu, CheckCircle2, XCircle, Hash, Layers } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 
 interface VectorMatrixVisualizerProps {
   embedding?: number[] | null;
-  targetEmbedding?: number[] | null;
   score?: number | null;
   threshold?: number;
   voterName?: string;
@@ -14,7 +13,6 @@ interface VectorMatrixVisualizerProps {
 
 export const VectorMatrixVisualizer: React.FC<VectorMatrixVisualizerProps> = ({
   embedding,
-  targetEmbedding,
   score,
   threshold = 0.82,
   voterName,
@@ -49,7 +47,7 @@ export const VectorMatrixVisualizer: React.FC<VectorMatrixVisualizerProps> = ({
   const isMatch = hasScore && (score as number) >= threshold;
 
   return (
-    <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md z-50 flex items-center justify-center p-4 font-mono">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 bg-slate-950/80 backdrop-blur-md z-50 flex items-center justify-center p-4 font-mono">
       <div className={`w-full max-w-4xl border-2 rounded-2xl overflow-hidden flex flex-col relative max-h-[90vh] shadow-2xl ${
         isLight
           ? 'bg-white border-cyan-500 shadow-[0_0_50px_rgba(34,211,238,0.3)]'

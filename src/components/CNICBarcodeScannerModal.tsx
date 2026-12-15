@@ -4,16 +4,12 @@ import {
   CheckCircle2,
   AlertTriangle,
   X,
-  Scan,
   RefreshCw,
   CreditCard,
-  Sparkles,
-  ArrowRight,
   Upload,
   Image as ImageIcon,
   ShieldCheck,
 } from 'lucide-react';
-import { BrowserMultiFormatReader } from '@zxing/library';
 import { parseCNICBarcodeData, ParsedCNIC } from '../services/cnicScanner';
 import { cyberSound } from '../services/soundEffects';
 import { useTheme } from '../context/ThemeContext';
@@ -31,9 +27,9 @@ export const CNICBarcodeScannerModal: React.FC<CNICBarcodeScannerModalProps> = (
 }) => {
   const { isLight } = useTheme();
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const readerRef = useRef<BrowserMultiFormatReader | null>(null);
+  const readerRef = useRef<any>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [isScanning, setIsScanning] = useState<boolean>(false);
+  const [, setIsScanning] = useState<boolean>(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [detectedData, setDetectedData] = useState<ParsedCNIC | null>(null);
   const [flashSuccess, setFlashSuccess] = useState<boolean>(false);
@@ -68,6 +64,7 @@ export const CNICBarcodeScannerModal: React.FC<CNICBarcodeScannerModalProps> = (
 
     try {
       stopScanning();
+      const { BrowserMultiFormatReader } = await import('@zxing/library');
       const codeReader = new BrowserMultiFormatReader();
       readerRef.current = codeReader;
 
@@ -132,7 +129,8 @@ export const CNICBarcodeScannerModal: React.FC<CNICBarcodeScannerModalProps> = (
         const img = new Image();
         img.onload = async () => {
           try {
-            const codeReader = new BrowserMultiFormatReader();
+            const { BrowserMultiFormatReader } = await import('@zxing/library');
+      const codeReader = new BrowserMultiFormatReader();
             const result = await codeReader.decodeFromImageElement(img);
             if (result) {
               cyberSound.playScanSweep();
@@ -180,7 +178,7 @@ export const CNICBarcodeScannerModal: React.FC<CNICBarcodeScannerModalProps> = (
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md animate-fade-in font-mono">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md animate-fade-in font-mono">
       <div
         className={`w-full max-w-2xl border-2 rounded-3xl overflow-hidden shadow-2xl relative flex flex-col ${
           isLight
@@ -324,7 +322,7 @@ export const CNICBarcodeScannerModal: React.FC<CNICBarcodeScannerModalProps> = (
                   <button
                     type="button"
                     onClick={() => setActiveTab('upload')}
-                    className="px-2 py-1 rounded bg-amber-500 text-slate-950 font-bold text-[10px] shrink-0 cursor-pointer"
+                    className="px-2 py-1 rounded bg-amber-700 text-slate-950 font-bold text-[10px] shrink-0 cursor-pointer"
                   >
                     Upload Card Image
                   </button>

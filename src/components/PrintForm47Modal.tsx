@@ -51,7 +51,7 @@ export const PrintForm47Modal: React.FC<Form47Props> = ({
   const sortedCandidates = [...candidates].sort((a, b) => (b.votes || 0) - (a.votes || 0));
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto">
       <div className="relative w-full max-w-4xl bg-white text-slate-900 rounded-3xl shadow-2xl overflow-hidden my-8 border border-slate-300 font-mono">
         {/* Top bar controls */}
         <div className="no-print p-4 bg-slate-900 text-white flex items-center justify-between border-b border-slate-800">
@@ -149,14 +149,14 @@ export const PrintForm47Modal: React.FC<Form47Props> = ({
                         {c.name_urdu && <span className="block font-urdu text-[11px] text-slate-600">{c.name_urdu}</span>}
                       </td>
                       <td className="py-2.5 px-3 border-r border-slate-300 text-slate-700">
-                        {c.party || 'Independent'}
+                        {c.party || '—'}
                       </td>
                       <td className="py-2.5 px-3 border-r border-slate-300">
                         <div className="flex items-center space-x-2">
                           <div className="w-5 h-5 flex items-center justify-center shrink-0">
                             {renderSymbolIcon(c.sign_icon || c.sign_name, 'w-4 h-4', c.sign_image_url)}
                           </div>
-                          <span className="font-medium text-slate-800">{c.sign_name || 'Scale of Justice'}</span>
+                          <span className="font-medium text-slate-800">{c.sign_name || '—'}</span>
                         </div>
                       </td>
                       <td className="py-2.5 px-3 border-r border-slate-300 text-right font-bold text-slate-900">
@@ -206,7 +206,7 @@ export const PrintForm47Modal: React.FC<Form47Props> = ({
 
             <div className="flex flex-col items-center justify-end">
               <div className="w-20 h-20 rounded-full border-2 border-slate-400 flex items-center justify-center p-1 text-[9px] text-slate-400 font-bold uppercase text-center">
-                ECP OFFICIAL EMBOSSED SEAL
+                FaceVote specimen seal
               </div>
               <span className="text-[10px] text-slate-500 mt-1">Date: {currentDate}</span>
             </div>

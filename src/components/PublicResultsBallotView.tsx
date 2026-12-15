@@ -4,7 +4,6 @@ import {
   RefreshCw,
   Trophy,
   Printer,
-  TrendingUp,
   ShieldCheck,
   WifiOff,
 } from 'lucide-react';
@@ -176,6 +175,15 @@ export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = (
         </div>
       </div>
 
+      {results?.integrity && (
+        <div role="status" className={`w-full px-4 py-3 rounded-2xl border-2 font-bold text-sm flex items-center gap-2 ${results.integrity.valid ? 'bg-emerald-50 border-emerald-400 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200' : 'bg-rose-50 border-rose-500 text-rose-900 dark:bg-rose-950 dark:text-rose-200'}`}>
+          <ShieldCheck className="w-5 h-5 shrink-0" />
+          <span>{results.integrity.valid
+            ? (isUrdu ? `تصدیق شدہ: ${results.integrity.ballotsChecked} ووٹ، کوئی تبدیلی نہیں` : `Verified: ${results.integrity.ballotsChecked} cast vote(s), hash chain intact — no vote was changed`)
+            : (isUrdu ? 'انتباہ: ووٹ ریکارڈ میں تبدیلی پائی گئی' : `WARNING: ballot integrity check failed at vote #${results.integrity.brokenAtId} — a cast vote record was changed`)}</span>
+        </div>
+      )}
+
       {/* CANDIDATE RESULTS GRID (SYMBOL PICTURE & CANDIDATE NAME) */}
       <div
         className={`w-full rounded-3xl border p-4 sm:p-6 md:p-8 relative overflow-hidden transition-all ${
@@ -247,7 +255,7 @@ export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = (
 
                   {/* Leading Banner / Trophy */}
                   {isLeading && (
-                    <div className="px-3 py-1.5 rounded-xl bg-amber-500 text-white font-bold text-xs flex items-center space-x-1 shrink-0 shadow-md">
+                    <div className="px-3 py-1.5 rounded-xl bg-amber-700 text-white font-bold text-xs flex items-center space-x-1 shrink-0 shadow-md">
                       <Trophy className="w-4 h-4" />
                       <span>{isUrdu ? 'سب سے آگے' : 'Leading'}</span>
                     </div>
@@ -313,7 +321,7 @@ export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = (
                           ? 'bg-gradient-to-r from-emerald-500 to-teal-400 shadow-[0_0_10px_rgba(16,185,129,0.45)]'
                           : 'bg-gradient-to-r from-blue-600 to-indigo-600'
                       }`}
-                      style={{ width: `${cand.votes > 0 ? Math.max(cand.percentage, 3) : 0}%` }}
+                      role="progressbar" aria-valuenow={cand.percentage} aria-valuemin={0} aria-valuemax={100} style={{ width: `${cand.percentage}%` }}
                     />
                   </div>
                 </div>
@@ -331,8 +339,8 @@ export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = (
         totalVotes={results?.totalVotesCast || 0}
         totalRegisteredVoters={results?.totalRegistered || 0}
         constituency={results?.constituency || ''}
-        district=""
-        pollingStationsCount={0}
+        district={results?.constituency || '—'}
+        pollingStationsCount={1}
       />
     </div>
   );

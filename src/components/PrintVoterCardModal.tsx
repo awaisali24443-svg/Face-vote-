@@ -32,7 +32,7 @@ export const PrintVoterCardModal: React.FC<PrintVoterCardModalProps> = ({
     : '—';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto">
       <div className="relative w-full max-w-xl bg-white text-slate-900 rounded-3xl shadow-2xl overflow-hidden my-8 border border-slate-300 font-mono">
         {/* Top bar controls */}
         <div className="no-print p-4 bg-slate-900 text-white flex items-center justify-between border-b border-slate-800">

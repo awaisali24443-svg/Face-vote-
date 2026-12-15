@@ -60,9 +60,14 @@ export const BiometricMeshCanvas: React.FC<BiometricMeshCanvasProps> = ({
 
     let isSubscribed = true;
 
+    let lastDrawMs = 0;
+    const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     const render = () => {
       if (!isSubscribed) return;
-      const { landmarks, box, status, isLivenessActive, blinkFlash, leftEar, rightEar, ear, headTilt = 0, videoRef, fullFaceValidation } = propsRef.current;
+      const nowMs = performance.now();
+      if (!reducedMotion && nowMs - lastDrawMs < 33) { animFrameRef.current = requestAnimationFrame(render); return; }
+      lastDrawMs = nowMs;
+      const { landmarks, box, status, isLivenessActive, blinkFlash, videoRef } = propsRef.current;
       tickRef.current += 1;
       const tick = tickRef.current;
 
@@ -505,7 +510,7 @@ export const BiometricMeshCanvas: React.FC<BiometricMeshCanvasProps> = ({
   }, []);
 
   return (
-    <canvas
+    <canvas aria-hidden="true"
       ref={canvasRef}
       width={1280}
       height={720}
