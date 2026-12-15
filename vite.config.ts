@@ -11,7 +11,7 @@ function expressApiPlugin(): Plugin {
     name: 'express-api-plugin',
     configureServer(server) {
       const apiApp = express();
-      apiApp.use(express.json({ limit: '10mb' }));
+      apiApp.use(express.json({ limit: '15mb' }));
       apiApp.use('/api', apiRouter);
       server.middlewares.use(apiApp);
     },
@@ -73,61 +73,13 @@ export default defineConfig(() => {
           // files. The model shards have no file extension, so `models/*` is
           // required — without it the installed app opened offline but face
           // verification could not load its models.
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,json,bin,jpg,jpeg,webp}', 'models/*'],
-          // SSD MobileNet is included in the public folder but is not one of
-          // the three networks this app loads, so do not make every phone
-          // download it for offline use.
-          globIgnores: ['models/ssd_mobilenetv1_model*'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,json,bin,jpg,jpeg,webp}', 'models/*'],
           cleanupOutdatedCaches: true,
           navigateFallbackDenylist: [/^\/api\//],
           maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
-          runtimeCaching: [
-            {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'google-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'gstatic-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/images\.unsplash\.com\/.*/i,
-              handler: 'StaleWhileRevalidate',
-              options: {
-                cacheName: 'unsplash-images-cache',
-                expiration: {
-                  maxEntries: 50,
-                  maxAgeSeconds: 60 * 60 * 24 * 30,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-          ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),
