@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   CheckCircle2,
   Search,
@@ -37,6 +37,8 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
   const { isUrdu } = useLanguage();
   const [filter, setFilter] = useState<'all' | 'voted' | 'eligible'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [visibleCount, setVisibleCount] = useState(50);
+  useEffect(() => { setVisibleCount(50); }, [filter, searchQuery]);
   const [expandedPhoto, setExpandedPhoto] = useState<{ name: string; photo: string; id: number } | null>(null);
   const [printVoterModal, setPrintVoterModal] = useState<Voter | null>(null);
 
@@ -207,7 +209,7 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {filteredVoters.map((voter) => {
+          {filteredVoters.slice(0, visibleCount).map((voter) => {
             const hasVoted = Boolean(voter.has_voted);
 
             return (
@@ -382,6 +384,13 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
             );
           })}
         </div>
+      )}
+
+      {filteredVoters.length > visibleCount && (
+        <button type="button" onClick={() => setVisibleCount((c) => c + 50)}
+          className="w-full min-h-[56px] rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-base cursor-pointer">
+          {isUrdu ? `مزید دکھائیں (${visibleCount} / ${filteredVoters.length})` : `Show more (${visibleCount} of ${filteredVoters.length})`}
+        </button>
       )}
 
       {/* Expanded Face Photo Modal */}

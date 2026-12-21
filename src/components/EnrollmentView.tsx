@@ -100,6 +100,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
   // Registered voters quick management
   const [registeredVoters, setRegisteredVoters] = useState<Voter[]>([]);
   const [isVotersModalOpen, setIsVotersModalOpen] = useState<boolean>(false);
+  const [visibleVoterCount, setVisibleVoterCount] = useState(50);
   const [isDeletingVoter, setIsDeletingVoter] = useState<number | null>(null);
 
   // Live face tracking status & landmarks (active only during 'scan_face')
@@ -1557,7 +1558,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                   <p className="text-[10px] mt-1 text-slate-600">Register new voters using this station.</p>
                 </div>
               ) : (
-                registeredVoters.map((voter) => (
+                registeredVoters.slice(0, visibleVoterCount).map((voter) => (
                   <div
                     key={voter.id}
                     className={`p-3 rounded-xl border flex items-center justify-between gap-3 transition ${
@@ -1623,6 +1624,13 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                 ))
               )}
             </div>
+
+            {registeredVoters.length > visibleVoterCount && (
+              <button type="button" onClick={() => setVisibleVoterCount((c) => c + 50)}
+                className="mx-4 mb-4 min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black cursor-pointer">
+                Show more ({visibleVoterCount} of {registeredVoters.length})
+              </button>
+            )}
 
             {/* Modal Footer */}
             <div className={`p-4 border-t flex justify-end ${

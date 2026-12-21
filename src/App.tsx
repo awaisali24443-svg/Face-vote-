@@ -92,6 +92,18 @@ export default function App() {
   }, []);
   useEffect(() => { window.scrollTo(0, 0); }, [currentTab, activeBallotVoter]);
 
+  // Preload Admin/Results lazy chunks on idle AFTER home first paint, so
+  // tapping Admin opens instantly without slowing the kiosk home screen.
+  useEffect(() => {
+    const preload = () => {
+      import('./components/AdminView').catch(() => {});
+      import('./components/PublicResultsBallotView').catch(() => {});
+    };
+    const ric = (window as any).requestIdleCallback as undefined | ((cb: () => void, o?: object) => number);
+    if (ric) { const id = ric(preload, { timeout: 6000 }); return () => (window as any).cancelIdleCallback?.(id); }
+    const t = setTimeout(preload, 3000); return () => clearTimeout(t);
+  }, []);
+
   // Auto-return home after a vote: handleVoteComplete already lands on
   // the kiosk; clear the success banner after 8 s so the next voter
   // gets a clean home screen with nobody needing to tap anything.

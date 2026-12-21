@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import {
   BarChart3,
   Users,
@@ -21,9 +21,18 @@ import {
 } from 'lucide-react';
 import { BallotStats } from '../types';
 import { VectorMatrixVisualizer } from './VectorMatrixVisualizer';
-import { AdminVoterApprovalDesk } from './AdminVoterApprovalDesk';
-import { AdminCandidateStudio } from './AdminCandidateStudio';
-import { EnrollmentView } from './EnrollmentView';
+// Sub-desks load only when their tab is opened (Enrollment is the
+// biggest: camera + scanner). Admin shell + PIN screen open first.
+const AdminVoterApprovalDesk = lazy(() => import('./AdminVoterApprovalDesk').then((m) => ({ default: m.AdminVoterApprovalDesk })));
+const AdminCandidateStudio = lazy(() => import('./AdminCandidateStudio').then((m) => ({ default: m.AdminCandidateStudio })));
+const EnrollmentView = lazy(() => import('./EnrollmentView').then((m) => ({ default: m.EnrollmentView })));
+const DeskSkeleton: React.FC = () => (
+  <div className="space-y-3 animate-pulse" role="status" aria-label="Loading">
+    <div className="h-24 rounded-3xl bg-slate-300/40" />
+    <div className="h-40 rounded-3xl bg-slate-300/30" />
+    <div className="h-40 rounded-3xl bg-slate-300/20" />
+  </div>
+);
 import { cyberSound } from '../services/soundEffects';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -732,7 +741,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
               </button>
             )}
           </div>
-          <EnrollmentView onGoToCheckIn={onGoToKiosk || (() => setActiveSubTab('approvals'))} />
+          <Suspense fallback={<DeskSkeleton />}><EnrollmentView onGoToCheckIn={onGoToKiosk || (() => setActiveSubTab('approvals'))} /></Suspense>
         </div>
       )}
 
@@ -740,6 +749,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
       {/* SUB-VIEW 1: VOTER ROSTER DESK */}
       {/* ============================================================ */}
       {activeSubTab === 'approvals' && (
+        <Suspense fallback={<DeskSkeleton />}>
         <AdminVoterApprovalDesk
           voters={stats?.votersList || []}
           config={stats?.config || null}
@@ -747,17 +757,20 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
           onGoToEnroll={() => setActiveSubTab('enrollment')}
           onInspectEmbedding={(voter) => setInspectedVoter({ name: voter.name, embedding: voter.embedding })}
         />
+        </Suspense>
       )}
 
       {/* ============================================================ */}
       {/* SUB-VIEW 2: CANDIDATE STUDIO & BALLOT PAPER */}
       {/* ============================================================ */}
       {activeSubTab === 'candidates' && (
+        <Suspense fallback={<DeskSkeleton />}>
         <AdminCandidateStudio
           candidates={stats?.candidates || []}
           config={stats?.config || null}
           onRefresh={fetchStats}
         />
+        </Suspense>
       )}
 
       {/* ============================================================ */}
