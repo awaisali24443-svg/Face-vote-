@@ -8,7 +8,6 @@ import {
   Vote,
   ShieldCheck,
   Scan,
-  Cpu,
   Fingerprint,
   ArrowRight,
   ArrowLeft,
@@ -20,7 +19,6 @@ import {
   Info,
   CreditCard,
   Upload,
-  Image as ImageIcon,
   Printer,
 } from 'lucide-react';
 import {
@@ -64,13 +62,17 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
 
   // Step state: first enter name & identity data, then show camera to scan face
   const [step, setStep] = useState<EnrollmentStep>('enter_name');
+  // Live camera is the default. Photo upload stays as an officer fallback
+  // (this whole desk is behind the officer PIN in Admin): if the camera
+  // fails at the expo — permission, lighting, hardware — the demo must
+  // not dead-end.
   const [captureMode, setCaptureMode] = useState<'camera' | 'upload'>('camera');
   const [isPrintCardModalOpen, setIsPrintCardModalOpen] = useState<boolean>(false);
   const [isProcessingUploadedImage, setIsProcessingUploadedImage] = useState<boolean>(false);
   const [uploadedImagePreview, setUploadedImagePreview] = useState<string | null>(null);
   const [uploadedDescriptor, setUploadedDescriptor] = useState<number[] | null>(null);
 
-  // Realistic Pakistani NADRA Identity Fields
+  // Pakistani identity fields (officer-entered, not NADRA-verified)
   const [voterName, setVoterName] = useState<string>('');
   const [voterCnic, setVoterCnic] = useState<string>('');
   const [fatherName, setFatherName] = useState<string>('');
@@ -82,8 +84,9 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
   const [pollingStation, setPollingStation] = useState<string>('');
   const [electoralBlockCode, setElectoralBlockCode] = useState<string>('');
   const [familyTreeNo, setFamilyTreeNo] = useState<string>('');
-  const [nadraVerified, setNadraVerified] = useState<boolean>(false);
-  const [uploadedPhoto, setUploadedPhoto] = useState<string | null>(null);
+  // Officer attestation only: the officer physically saw the CNIC card.
+  // This is NOT NADRA verification, and a barcode scan never sets it.
+  const [officerCheckedCnic, setOfficerCheckedCnic] = useState<boolean>(false);
   const [showAdvancedFields, setShowAdvancedFields] = useState<boolean>(false);
 
   const [isScannerModalOpen, setIsScannerModalOpen] = useState<boolean>(false);
@@ -162,7 +165,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
     setCameraError(null);
     try {
       if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setCameraError('Camera access is not supported in this browser window. Please use the Upload Photo option below.');
+        setCameraError('Camera is not working here. Tap Upload Photo below to register with a photo.');
         return;
       }
 
@@ -204,8 +207,8 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
       const isPermDenied = err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError' || String(err).includes('Permission denied') || String(err).includes('NotAllowedError');
       setCameraError(
         isPermDenied
-          ? 'Camera permission was denied. You can grant access or use the Upload Photo option below.'
-          : 'Unable to connect to optical hardware. You can use the Upload Photo option below.'
+          ? 'Camera permission was denied. Allow the camera, or tap Upload Photo below.'
+          : 'Camera did not start. Try again, or tap Upload Photo below.'
       );
     }
   }, []);
@@ -213,7 +216,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
   // Activate camera ONLY when in 'scan_face' step and not yet enrolled
   useEffect(() => {
     isMountedRef.current = true;
-    if (step === 'scan_face' && !enrolledVoter) {
+    if (step === 'scan_face' && !enrolledVoter && captureMode === 'camera') {
       startCamera();
     } else {
       stopCamera();
@@ -222,7 +225,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
       isMountedRef.current = false;
       stopCamera();
     };
-  }, [step, enrolledVoter, startCamera, stopCamera]);
+  }, [step, enrolledVoter, captureMode, startCamera, stopCamera]);
 
   // Periodic face detector to guide user in real time when scanning face
   useEffect(() => {
@@ -367,9 +370,11 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
           polling_station: pollingStation,
           electoral_block_code: electoralBlockCode,
           family_tree_no: familyTreeNo,
-          nadra_verified: nadraVerified,
+          // Legacy field name: means only that the officer physically
+          // checked the CNIC card — it is not NADRA verification.
+          nadra_verified: officerCheckedCnic,
           embedding: descriptorResult.embedding,
-          photo: snapshot || uploadedPhoto,
+          photo: snapshot,
         }),
       });
 
@@ -405,64 +410,51 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
     }
   };
 
-  // Process uploaded image file or URL
-  const processImageSource = async (imageSrc: string) => {
+  // Officer fallback: enroll from an uploaded photo (PIN-gated desk).
+  const handlePhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
     setIsProcessingUploadedImage(true);
     setErrorMessage(null);
-    cyberSound.playScanSweep();
-
+    setUploadedDescriptor(null);
     try {
-      const result = await extractDescriptorFromImageSource(imageSrc);
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as string);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      const result = await extractDescriptorFromImageSource(dataUrl);
       if (!result.faceDetected || !result.embedding || result.embedding.length !== 128) {
-        setErrorMessage('No face was detected in that image. Please choose a clear portrait photo.');
+        setUploadedImagePreview(result.photo || dataUrl);
+        setErrorMessage('No clear face in this photo. Tap the photo box and choose another photo.');
         return;
       }
       setUploadedImagePreview(result.photo);
       setUploadedDescriptor(result.embedding);
       setEnrolledEmbedding(result.embedding);
-      setUploadedPhoto(result.photo);
       cyberSound.playAcquireBeep();
-    } catch (err: any) {
-      console.error('Error extracting descriptor from image:', err);
-      setErrorMessage('Could not process image. Please choose another portrait image.');
+    } catch {
+      setErrorMessage('This photo could not be read. Tap the photo box and choose another photo.');
     } finally {
       setIsProcessingUploadedImage(false);
     }
   };
 
-  // File input change handler for image upload
-  const handlePhotoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const dataUrl = event.target?.result as string;
-      if (dataUrl) {
-        processImageSource(dataUrl);
-      }
-    };
-    reader.readAsDataURL(file);
-  };
-
-
-  // Enroll voter directly using uploaded image & extracted 128-D descriptor
   const handleEnrollWithUploadedPhoto = async () => {
     if (!voterName.trim()) {
-      setErrorMessage('Please specify the voter designation / full name.');
+      setErrorMessage('First write the voter name.');
       setStep('enter_name');
       return;
     }
-
     if (!uploadedDescriptor || !uploadedImagePreview) {
-      setErrorMessage('Please upload or select a citizen portrait photograph first.');
+      setErrorMessage('First choose a clear face photo.');
       return;
     }
-
     cyberSound.playClick();
     setIsCapturing(true);
     setErrorMessage(null);
-
     try {
       const response = await fetch('/api/voters/enroll', {
         method: 'POST',
@@ -479,31 +471,28 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
           polling_station: pollingStation,
           electoral_block_code: electoralBlockCode,
           family_tree_no: familyTreeNo,
-          nadra_verified: nadraVerified,
+          nadra_verified: officerCheckedCnic,
           embedding: uploadedDescriptor,
           photo: uploadedImagePreview,
         }),
       });
-
       const data = await response.json();
-
       if (!response.ok) {
         if (response.status === 409) {
           cyberSound.playSecurityAlarm();
           setDuplicateConflict({
             existingVoter: data.existingVoter || { id: 0, name: 'Existing voter (details not reported)' },
-            similarity: data.similarity ,
+            similarity: data.similarity,
             distance: data.distance,
             embedding: uploadedDescriptor,
             snapshot: uploadedImagePreview,
           });
-          setErrorMessage(data.error || 'Biometric similarity match detected with an already registered voter.');
+          setErrorMessage(data.error || 'This face is already registered.');
           setIsCapturing(false);
           return;
         }
-        throw new Error(data.error || 'Failed to enroll voter in database');
+        throw new Error(data.error || 'Registration failed. Tap Register to try again.');
       }
-
       cyberSound.playAccessGranted();
       setEnrolledVoter(data.voter);
       setCapturedSnapshot(uploadedImagePreview);
@@ -511,9 +500,8 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
       fetchRegisteredVoters();
       setIsCapturing(false);
     } catch (err: any) {
-      console.error('Enrollment from photo error:', err);
       cyberSound.playSecurityAlarm();
-      setErrorMessage(err.message || 'An error occurred during biometric enrollment');
+      setErrorMessage(err.message || 'Registration failed. Tap Register to try again.');
       setIsCapturing(false);
     }
   };
@@ -561,8 +549,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
     setPollingStation('');
     setElectoralBlockCode('');
     setFamilyTreeNo('');
-    setNadraVerified(false);
-    setUploadedPhoto(null);
+    setOfficerCheckedCnic(false);
     setUploadedDescriptor(null);
     setUploadedImagePreview(null);
     setCaptureMode('camera');
@@ -708,9 +695,9 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
             isLight ? 'bg-slate-50 border-slate-300' : 'bg-slate-900 border-cyan-800/80'
           }`}>
             <div className="flex items-start space-x-5">
-              {(capturedSnapshot || uploadedPhoto || enrolledVoter.photo) && (
+              {(capturedSnapshot || enrolledVoter.photo) && (
                 <img
-                  src={capturedSnapshot || uploadedPhoto || enrolledVoter.photo || ''}
+                  src={capturedSnapshot || enrolledVoter.photo || ''}
                   alt="Enrolled Face"
                   className={`w-24 h-24 rounded-xl object-cover border-2 shadow-md shrink-0 ${
                     isLight ? 'border-blue-600' : 'border-cyan-400 shadow-[0_0_15px_rgba(34,211,238,0.4)]'
@@ -850,7 +837,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                       IN-BROWSER CNIC BARCODE / QR SCANNER
                     </div>
                     <div className="text-[11px] text-slate-600 mt-0.5">
-                      Zero extra hardware — uses existing kiosk camera to read NADRA CNIC barcodes &amp; auto-fill details.
+                      Uses the kiosk camera to read the CNIC barcode and auto-fill details. Scanning does not verify anything with NADRA.
                     </div>
                   </div>
                 </div>
@@ -974,7 +961,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
               </div>
             </div>
 
-            {/* Toggle Advanced NADRA Electoral Details */}
+            {/* Toggle Advanced Electoral Details */}
             <div className="mb-6">
               <button
                 type="button"
@@ -983,7 +970,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                   isLight ? 'text-cyan-700 hover:text-cyan-800' : 'text-cyan-700 hover:text-cyan-300'
                 }`}
               >
-                <span>{showAdvancedFields ? '▲ HIDE ELECTORAL ROLL DETAILS' : '▼ VIEW / EDIT NADRA ELECTORAL LOCATION & CONSTITUENCY'}</span>
+                <span>{showAdvancedFields ? '▲ HIDE ELECTORAL ROLL DETAILS' : '▼ VIEW / EDIT ELECTORAL LOCATION & CONSTITUENCY'}</span>
               </button>
 
               {showAdvancedFields && (
@@ -1064,7 +1051,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                     </div>
                     <div>
                       <label className={`block text-[10px] font-bold uppercase mb-1 ${isLight ? 'text-slate-700' : 'text-slate-400'}`}>
-                        NADRA Family Tree ID
+                        Family Tree ID
                       </label>
                       <input
                         type="text"
@@ -1077,20 +1064,21 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                     </div>
                   </div>
 
-                  {/* Officer attestation: only check this after actually
-                      seeing the voter's CNIC (scan sets it automatically). */}
-                  <label className={`mt-3 flex items-center space-x-2 text-xs font-bold cursor-pointer ${isLight ? 'text-slate-700' : 'text-slate-600'}`}>
-                    <input
-                      type="checkbox"
-                      checked={nadraVerified}
-                      onChange={(e) => setNadraVerified(e.target.checked)}
-                      className="w-4 h-4 accent-emerald-600"
-                    />
-                    <span>{isUrdu ? 'نادرا تصدیق شدہ (شناختی کارڈ دیکھا گیا)' : 'NADRA verified — officer checked the CNIC'}</span>
-                  </label>
                 </div>
               )}
             </div>
+
+            {/* Officer attestation: tick only after physically seeing the
+                voter's CNIC card. A barcode scan never ticks this. */}
+            <label className={`mb-6 flex items-start space-x-2.5 p-3.5 rounded-xl border text-xs font-bold cursor-pointer ${isLight ? 'bg-emerald-50 border-emerald-300 text-slate-800' : 'bg-emerald-950/40 border-emerald-700 text-slate-200'}`}>
+              <input
+                type="checkbox"
+                checked={officerCheckedCnic}
+                onChange={(e) => setOfficerCheckedCnic(e.target.checked)}
+                className="w-5 h-5 accent-emerald-600 shrink-0"
+              />
+              <span>Officer physically checked CNIC card (not NADRA-verified)</span>
+            </label>
 
             {/* Instructions box */}
             <div className={`p-4 rounded-xl border text-xs space-y-2 mb-6 ${
@@ -1149,7 +1137,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
               <div className={`w-10 h-10 rounded-xl border flex items-center justify-center ${
                 isLight ? 'bg-cyan-50 border-cyan-500 text-cyan-700' : 'bg-cyan-950 border-cyan-400 text-cyan-300'
               }`}>
-                {captureMode === 'camera' ? <Camera className="w-5 h-5" /> : <Upload className="w-5 h-5" />}
+                <Camera className="w-5 h-5" />
               </div>
               <div>
                 <span className={`text-[10px] font-bold uppercase tracking-widest ${isLight ? 'text-cyan-700' : 'text-cyan-700'}`}>
@@ -1164,48 +1152,33 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
               </div>
             </div>
 
-            {/* Mode Selector & Back Button */}
+            {/* Live camera first; upload photo is the officer fallback */}
             <div className="flex items-center gap-2">
               <div className={`p-1 rounded-xl border flex items-center ${
                 isLight ? 'bg-slate-100 border-slate-300' : 'bg-slate-950 border-slate-800'
               }`}>
                 <button
                   type="button"
-                  onClick={() => {
-                    cyberSound.playClick();
-                    setCaptureMode('camera');
-                  }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center space-x-1.5 transition cursor-pointer ${
+                  onClick={() => { cyberSound.playClick(); setCaptureMode('camera'); }}
+                  className={`px-3 min-h-[44px] rounded-lg text-xs font-bold flex items-center space-x-1.5 cursor-pointer transition ${
                     captureMode === 'camera'
-                      ? isLight
-                        ? 'bg-cyan-600 text-white shadow-sm'
-                        : 'bg-cyan-500 text-slate-950 shadow-[0_0_10px_rgba(34,211,238,0.4)]'
-                      : isLight
-                      ? 'text-slate-600 hover:text-slate-900'
-                      : 'text-slate-400 hover:text-slate-200'
+                      ? isLight ? 'bg-cyan-600 text-white shadow-sm' : 'bg-cyan-500 text-slate-950'
+                      : isLight ? 'text-slate-600' : 'text-slate-400'
                   }`}
                 >
-                  <Camera className="w-3.5 h-3.5" />
+                  <Camera className="w-4 h-4" />
                   <span>LIVE CAMERA</span>
                 </button>
-
                 <button
                   type="button"
-                  onClick={() => {
-                    cyberSound.playClick();
-                    setCaptureMode('upload');
-                  }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center space-x-1.5 transition cursor-pointer ${
+                  onClick={() => { cyberSound.playClick(); setCaptureMode('upload'); }}
+                  className={`px-3 min-h-[44px] rounded-lg text-xs font-bold flex items-center space-x-1.5 cursor-pointer transition ${
                     captureMode === 'upload'
-                      ? isLight
-                        ? 'bg-indigo-600 text-white shadow-sm'
-                        : 'bg-indigo-500 text-white shadow-[0_0_10px_rgba(99,102,241,0.4)]'
-                      : isLight
-                      ? 'text-slate-600 hover:text-slate-900'
-                      : 'text-slate-400 hover:text-slate-200'
+                      ? isLight ? 'bg-indigo-600 text-white shadow-sm' : 'bg-indigo-500 text-white'
+                      : isLight ? 'text-slate-600' : 'text-slate-400'
                   }`}
                 >
-                  <Upload className="w-3.5 h-3.5" />
+                  <Upload className="w-4 h-4" />
                   <span>UPLOAD PHOTO</span>
                 </button>
               </div>
@@ -1226,7 +1199,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
           </div>
 
           {captureMode === 'camera' ? (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
               {/* CAMERA VIEWPORT (8 Cols) */}
               <div className="lg:col-span-8 flex flex-col items-center">
                 <div className={`relative w-full aspect-[4/3] max-h-[500px] bg-slate-950 rounded-2xl overflow-hidden border-2 flex items-center justify-center ${
@@ -1474,195 +1447,65 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
               </div>
             </div>
           ) : (
-            /* ================================================================ */
-            /* UPLOAD CITIZEN PHOTO / FILE MODE                                 */
-            /* ================================================================ */
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              {/* UPLOAD & PREVIEW AREA (7 Cols) */}
-              <div className="lg:col-span-7 flex flex-col space-y-4">
-                <div className={`p-6 rounded-2xl border-2 shadow-xl ${
-                  isLight ? 'bg-white border-slate-300' : 'bg-slate-900 border-indigo-900/60'
-                }`}>
-                  <h3 className={`text-sm font-bold uppercase tracking-wider mb-4 flex items-center space-x-2 ${
-                    isLight ? 'text-slate-900' : 'text-white'
-                  }`}>
-                    <Upload className="w-4 h-4 text-indigo-400" />
-                    <span>CITIZEN PORTRAIT IMAGE SOURCE (تصویر منتخب کریں)</span>
-                  </h3>
+            /* UPLOAD PHOTO FALLBACK — simple, one tap, no dead end */
+            <div className={`max-w-xl mx-auto w-full p-5 rounded-2xl border-2 space-y-4 ${isLight ? 'bg-white border-slate-300' : 'bg-slate-900 border-indigo-900/60'}`}>
+              <label className={`flex flex-col items-center justify-center text-center gap-3 min-h-[220px] p-6 rounded-2xl border-2 border-dashed cursor-pointer transition ${isLight ? 'border-indigo-300 bg-indigo-50/50 hover:bg-indigo-50' : 'border-indigo-500/50 bg-indigo-950/30 hover:bg-indigo-950/50'}`}>
+                <input type="file" accept="image/*" onChange={handlePhotoFileChange} className="sr-only" />
+                {uploadedImagePreview ? (
+                  <img src={uploadedImagePreview} alt="Chosen voter photo" className="w-40 h-40 rounded-2xl object-cover border-2 border-indigo-400" />
+                ) : (
+                  <Upload className="w-14 h-14 text-indigo-500" />
+                )}
+                <span className={`text-lg font-black ${isLight ? 'text-slate-900' : 'text-white'}`}>
+                  {uploadedImagePreview ? 'Tap to choose another photo' : 'Tap here to choose a photo'}
+                </span>
+                <span className={`text-sm font-semibold ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
+                  {isProcessingUploadedImage
+                    ? 'Reading the face… please wait'
+                    : uploadedDescriptor
+                    ? 'Photo ready ✓'
+                    : 'Choose a clear photo of the face'}
+                </span>
+              </label>
 
-                  {/* Drag & Drop Upload Zone */}
-                  <label className={`relative border-2 border-dashed rounded-2xl p-8 flex flex-col items-center justify-center text-center cursor-pointer transition group ${
-                    isLight
-                      ? 'border-indigo-300 hover:border-indigo-500 bg-indigo-50/40 hover:bg-indigo-50/80'
-                      : 'border-indigo-500/40 hover:border-indigo-400 bg-indigo-950/20 hover:bg-indigo-950/40'
-                  }`}>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={handlePhotoFileChange}
-                      className="sr-only"
-                    />
-
-                    <div className={`w-16 h-16 rounded-2xl border flex items-center justify-center mb-3 transition group-hover:scale-110 ${
-                      isLight
-                        ? 'bg-indigo-100 border-indigo-300 text-indigo-600'
-                        : 'bg-indigo-950 border-indigo-500/50 text-indigo-400'
-                    }`}>
-                      <ImageIcon className="w-8 h-8" />
-                    </div>
-
-                    <div className="text-sm font-bold text-indigo-500 mb-1">
-                      CLICK TO BROWSE CITIZEN PHOTO OR DRAG &amp; DROP
-                    </div>
-                    <div className={`text-xs ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
-                      Supports JPG, PNG, WEBP, Passport &amp; CNIC Photos (Min. 200x200px)
-                    </div>
-                  </label>
-
+              {duplicateConflict && (
+                <div className="p-4 rounded-xl bg-amber-950/90 border-2 border-amber-500 text-amber-100 text-sm font-bold">
+                  This face looks like registered voter "{duplicateConflict.existingVoter.name}".
+                  One person can register only once.
                 </div>
-              </div>
-
-              {/* UPLOADED PHOTO PREVIEW & BIOMETRIC CONFIRMATION (5 Cols) */}
-              <div className="lg:col-span-5 flex flex-col space-y-4">
-                <div className={`p-6 rounded-2xl border-2 shadow-xl ${
-                  isLight ? 'bg-white border-slate-300' : 'bg-slate-900 border-indigo-900/60'
-                }`}>
-                  <h3 className={`text-sm font-bold uppercase tracking-wider mb-4 flex items-center space-x-2 ${
-                    isLight ? 'text-slate-900' : 'text-white'
-                  }`}>
-                    <Cpu className="w-4 h-4 text-indigo-400" />
-                    <span>BIOMETRIC EXTRACTION PREVIEW</span>
-                  </h3>
-
-                  {uploadedImagePreview ? (
-                    <div className="flex flex-col items-center space-y-4">
-                      <div className="relative w-48 h-48 rounded-2xl overflow-hidden border-2 border-indigo-500 shadow-[0_0_20px_rgba(99,102,241,0.3)] bg-slate-950">
-                        <img
-                          src={uploadedImagePreview}
-                          alt="Citizen Biometric Portrait"
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                        {isProcessingUploadedImage && (
-                          <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm flex flex-col items-center justify-center text-center p-3">
-                            <RefreshCw className="w-8 h-8 text-indigo-400 animate-spin mb-2" />
-                            <span className="text-[11px] font-mono text-indigo-300 font-bold uppercase">
-                              EXTRACTING 128-D VECTOR...
-                            </span>
-                          </div>
-                        )}
-                        <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-slate-950/90 border border-indigo-400 text-[10px] font-mono text-indigo-300">
-                          {uploadedDescriptor ? '128-D READY' : 'PROCESSING'}
-                        </span>
-                      </div>
-
-                      <div className={`w-full p-3.5 rounded-xl border text-xs space-y-1.5 ${
-                        isLight ? 'bg-indigo-50/60 border-indigo-200 text-slate-800' : 'bg-indigo-950/40 border-indigo-800/60 text-indigo-200'
-                      }`}>
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold">CITIZEN:</span>
-                          <span className="font-mono font-bold text-indigo-500">{voterName}</span>
-                        </div>
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold">CNIC:</span>
-                          <span className="font-mono">{voterCnic || 'Not recorded'}</span>
-                        </div>
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold">VECTOR STATUS:</span>
-                          <span className="font-mono text-emerald-400 font-bold">
-                            {uploadedDescriptor ? '128-DIMENSIONS COMPILED ✓' : 'PROCESSING...'}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className={`p-8 rounded-xl border border-dashed flex flex-col items-center justify-center text-center text-xs ${
-                      isLight ? 'bg-slate-50 border-slate-300 text-slate-500' : 'bg-slate-950 border-slate-800 text-slate-400'
-                    }`}>
-                      <ImageIcon className="w-10 h-10 text-slate-500 mb-2" />
-                      <span>No photograph uploaded yet. Select an image to create the face signature.</span>
-                    </div>
-                  )}
-
-                  {/* Duplicate Conflict Resolution Panel (Upload Mode) */}
-                  {duplicateConflict && (
-                    <div className="mt-4 p-4 rounded-xl bg-amber-950/90 border-2 border-amber-500 text-amber-100 shadow-[0_0_20px_rgba(245,158,11,0.3)] space-y-3">
-                      <div className="flex items-start space-x-2.5">
-                        <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-                        <div className="space-y-1">
-                          <div className="text-xs font-bold text-amber-300 uppercase tracking-wider">
-                            Biometric Conflict Warning
-                          </div>
-                          <p className="text-xs text-amber-200/90 leading-relaxed">
-                            Uploaded photo is{' '}
-                            <span className="font-bold text-white underline">
-                              {typeof duplicateConflict.similarity==='number' ? `${(duplicateConflict.similarity*100).toFixed(1)}% similar` : 'similarity not reported'}
-                            </span>{' '}
-                            to registered voter{' '}
-                            <span className="font-bold text-amber-300">
-                              "{duplicateConflict.existingVoter.name}"
-                            </span>{' '}
-                            (ID #{duplicateConflict.existingVoter.id}).
-                          </p>
-                        </div>
-                      </div>
-
-                      <p className="text-[11px] text-amber-200/80 leading-relaxed pt-1">
-                        Duplicate registration is blocked and cannot be overridden here. If the
-                        existing record is genuinely wrong, delete it from the registered voters
-                        list first, then enroll again.
-                      </p>
-                    </div>
-                  )}
-
-                  {/* Standard Error Notification */}
-                  {errorMessage && !duplicateConflict && (
-                    <div className="mt-4 p-3.5 rounded-xl bg-rose-950/80 border border-rose-500 text-rose-200 text-xs flex items-start space-x-2">
-                      <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                      <span>{errorMessage}</span>
-                    </div>
-                  )}
-
-                  {/* ENROLL WITH PHOTO BUTTON */}
-                  <button
-                    type="button"
-                    onClick={handleEnrollWithUploadedPhoto}
-                    disabled={isCapturing || !uploadedDescriptor || isProcessingUploadedImage}
-                    className={`w-full mt-4 py-4 rounded-xl font-mono font-bold text-xs uppercase tracking-wider flex items-center justify-center space-x-2 shadow-xl transition-all ${
-                      isCapturing || !uploadedDescriptor || isProcessingUploadedImage
-                        ? isLight
-                          ? 'bg-slate-200 text-slate-400 border border-slate-300 cursor-not-allowed'
-                          : 'bg-slate-900 text-slate-600 border border-slate-800 cursor-not-allowed'
-                        : 'bg-gradient-to-r from-indigo-600 to-cyan-500 hover:from-indigo-500 hover:to-cyan-400 text-white border border-indigo-400 shadow-[0_0_20px_rgba(99,102,241,0.4)] hover:scale-[1.01] cursor-pointer'
-                    }`}
-                  >
-                    {isCapturing ? (
-                      <>
-                        <RefreshCw className="w-4 h-4 animate-spin text-white" />
-                        <span>REGISTERING VOTER ON THIS DEVICE...</span>
-                      </>
-                    ) : (
-                      <>
-                        <CheckCircle2 className="w-5 h-5 text-white" />
-                        <span>ENROLL CITIZEN WITH PHOTO (مکمل رجسٹریشن)</span>
-                      </>
-                    )}
-                  </button>
-
-                  <button
-                    onClick={handleBackToName}
-                    className={`w-full mt-3 py-2.5 rounded-xl border font-mono text-xs text-center transition cursor-pointer ${
-                      isLight
-                        ? 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
-                        : 'bg-slate-950 hover:bg-slate-800 text-slate-400 hover:text-slate-200 border-slate-800'
-                    }`}
-                  >
-                    &larr; CANCEL / CHANGE DETAILS
-                  </button>
+              )}
+              {errorMessage && !duplicateConflict && (
+                <div className="p-4 rounded-xl bg-rose-950/80 border border-rose-500 text-rose-200 text-sm font-bold flex items-start space-x-2">
+                  <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
+                  <span>{errorMessage}</span>
                 </div>
-              </div>
+              )}
+
+              <button
+                type="button"
+                onClick={handleEnrollWithUploadedPhoto}
+                disabled={isCapturing || !uploadedDescriptor || isProcessingUploadedImage}
+                className={`w-full min-h-[64px] py-4 rounded-2xl font-black text-lg flex items-center justify-center space-x-2 shadow-xl transition ${
+                  isCapturing || !uploadedDescriptor || isProcessingUploadedImage
+                    ? 'bg-slate-200 text-slate-400 cursor-not-allowed dark:bg-slate-800 dark:text-slate-500'
+                    : 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'
+                }`}
+              >
+                {isCapturing ? <RefreshCw className="w-6 h-6 animate-spin" /> : <CheckCircle2 className="w-6 h-6" />}
+                <span>{isCapturing ? 'Registering…' : 'Register this voter'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => { cyberSound.playClick(); setCaptureMode('camera'); }}
+                className={`w-full min-h-[52px] py-3 rounded-2xl border font-bold text-sm flex items-center justify-center space-x-2 cursor-pointer ${isLight ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300' : 'bg-slate-950 hover:bg-slate-800 text-slate-200 border-slate-700'}`}
+              >
+                <Camera className="w-5 h-5" />
+                <span>Use live camera instead</span>
+              </button>
             </div>
           )}
+
         </div>
       )}
 
@@ -1825,8 +1668,9 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
           if (parsed.pollingStation) setPollingStation(parsed.pollingStation);
           if (parsed.electoralBlockCode) setElectoralBlockCode(parsed.electoralBlockCode);
           if (parsed.familyTreeNo) setFamilyTreeNo(parsed.familyTreeNo);
-          if (parsed.photo) setUploadedPhoto(parsed.photo);
-          setNadraVerified(true);
+          // Scan fills text fields only: it must NOT set the officer-checked
+          // attestation (that needs the physical card) and must not supply
+          // an enrollment photo.
           setErrorMessage(null);
         }}
       />
@@ -1839,7 +1683,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
           enrolledVoter
             ? {
                 ...enrolledVoter,
-                photo: capturedSnapshot || enrolledVoter.photo || uploadedPhoto || undefined,
+                photo: capturedSnapshot || enrolledVoter.photo || undefined,
               }
             : null
         }

@@ -4,7 +4,6 @@ import {
   Vote,
   ArrowLeft,
   RefreshCw,
-  Stamp,
   X,
   User,
 } from 'lucide-react';
@@ -13,8 +12,6 @@ import { cyberSound } from '../services/soundEffects';
 import { renderSymbolIcon } from '../services/electoralSymbols';
 import {
   getLocalizedCandidateName,
-  getLocalizedPartyName,
-  getLocalizedSymbolName,
 } from '../services/urduCandidateHelper';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -24,6 +21,10 @@ import { isDeviceMode } from '../services/deviceMode';
 interface BallotViewProps {
   voter: Voter;
   ballotToken?: string | null;
+  /** DEMO MODE rehearsal: clearly labelled, casts NO real ballot. */
+  demoMode?: boolean;
+  /** Officer override check-in: officer-verified, NOT face-verified. */
+  officerVerified?: boolean;
   onVoteComplete: (message: string) => void;
   onCancel: () => void;
 }
@@ -31,6 +32,8 @@ interface BallotViewProps {
 export const BallotView: React.FC<BallotViewProps> = ({
   voter,
   ballotToken,
+  demoMode = false,
+  officerVerified = false,
   onVoteComplete,
   onCancel,
 }) => {
@@ -41,7 +44,6 @@ export const BallotView: React.FC<BallotViewProps> = ({
   const [selectedChoice, setSelectedChoice] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [showConfirm, setShowConfirm] = useState<boolean>(false);
-  const [castChoice, setCastChoice] = useState<string | null>(null);
   const finishedRef = useRef(false);
   const finishVote = (message: string) => { if (!finishedRef.current) { finishedRef.current = true; onVoteComplete(message); } };
   const [voteSuccess, setVoteSuccess] = useState<boolean>(false);
@@ -118,6 +120,17 @@ export const BallotView: React.FC<BallotViewProps> = ({
     setIsSubmitting(true);
     setSubmitError(null);
 
+    // DEMO MODE rehearsal: simulate only — no API cast, no offline
+    // queue, voter is NOT marked voted. Banner/watermark stay visible.
+    if (demoMode) {
+      setSubmissionMode('online');
+      setReceiptCode('DEMO');
+      cyberSound.playVoteSuccess();
+      setVoteSuccess(true);
+      setTimeout(() => finishVote(`DEMO MODE practice — no real ballot was cast (${voter.name})`), 4000);
+      return;
+    }
+
     // Submit via the API — in Device Mode the API is on this device,
     // so casting works with no internet at all.
     if (navigator.onLine || isDeviceMode()) {
@@ -146,7 +159,6 @@ export const BallotView: React.FC<BallotViewProps> = ({
                 ? data.receiptHash.slice(0, 16).toUpperCase()
                 : null;
             setReceiptCode(shortReceipt);
-            setCastChoice(selectedChoice);
             setVoteSuccess(true);
             setTimeout(() => {
               finishVote(
@@ -156,7 +168,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
                     : `${voter.name} — Receipt: ${shortReceipt}`
                   : `${voter.name}`
               );
-            }, 12000);
+            }, 6000);
             return;
           }
         }
@@ -190,13 +202,12 @@ export const BallotView: React.FC<BallotViewProps> = ({
       setSubmissionMode('offline');
       offlineStorage.recordOfflineVote(voter.id, selectedChoice, ballotToken || undefined);
       cyberSound.playVoteSuccess();
-      setCastChoice(selectedChoice);
       setVoteSuccess(true);
       setTimeout(() => {
         finishVote(
           isUrdu ? `آف لائن محفوظ — ${voter.name}` : `Offline saved — ${voter.name}`
         );
-      }, 12000);
+      }, 6000);
     } catch {
       setIsSubmitting(false);
       cyberSound.playSecurityAlarm();
@@ -209,6 +220,16 @@ export const BallotView: React.FC<BallotViewProps> = ({
 
   return (
     <div className="w-full max-w-5xl mx-auto px-2 sm:px-4 py-3 sm:py-6">
+      {demoMode && (
+        <div className="mb-4 rounded-2xl bg-amber-400 text-amber-950 border-4 border-amber-600 px-4 py-3 text-center text-xl sm:text-2xl font-black" role="status">
+          DEMO MODE — practice only. No real ballot will be cast.
+        </div>
+      )}
+      {officerVerified && !demoMode && (
+        <div className="mb-4 rounded-2xl bg-amber-50 text-amber-900 border-4 border-amber-500 px-4 py-3 text-center text-lg sm:text-xl font-black" role="status">
+          Officer Verified — NOT face verified (officer override, audit-logged)
+        </div>
+      )}
       {voteSuccess ? (
         /* VOTE CAST SUCCESS CARD */
         <div
@@ -228,19 +249,14 @@ export const BallotView: React.FC<BallotViewProps> = ({
             }`}
           >
             {submissionMode === 'offline'
-              ? (isUrdu ? 'ووٹ اس ڈیوائس میں محفوظ ہو گیا' : 'Vote Saved on This Device')
+              ? (isUrdu ? 'ووٹ اس ڈیوائس میں محفوظ ہو گیا' : 'Vote saved on this device')
               : isUrdu
               ? 'ووٹ درج ہو گیا'
-              : 'Vote Cast Successfully!'}
+              : 'Vote recorded'}
           </h2>
-          <p className="text-base sm:text-lg font-bold text-emerald-600 dark:text-emerald-400 mt-2">
-            {voter.name}
-          </p>
-          {castChoice && (
-            <p className={`text-base sm:text-lg font-black mt-1 ${isLight ? 'text-blue-950' : 'text-white'}`}>
-              {isUrdu ? 'آپ کا ووٹ: ' : 'Your vote: '}{getLocalizedCandidateName(castChoice, isUrdu)}
-            </p>
-          )}
+          {/* Receipt screen deliberately names neither the chosen
+              candidate nor the voter — ballot secrecy. The confirm step
+              before casting is where the candidate is named. */}
           <p className={`text-sm sm:text-base font-semibold mt-3 ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
             {submissionMode === 'offline'
               ? (isUrdu
@@ -254,7 +270,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
               ? 'Your vote has been recorded on this device.'
               : 'Your vote has been recorded by the server.'}
           </p>
-          {submissionMode === 'online' && receiptCode && (
+          {receiptCode ? (
             <div className={`mt-5 inline-block px-4 py-2.5 rounded-xl border ${isLight ? 'bg-slate-50 border-slate-300' : 'bg-slate-950 border-slate-700'}`}>
               <div className={`text-[10px] font-black uppercase tracking-widest ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
                 {isUrdu ? 'ووٹ کی رسید کوڈ' : 'Vote Receipt Code'}
@@ -263,13 +279,20 @@ export const BallotView: React.FC<BallotViewProps> = ({
                 {receiptCode}
               </div>
             </div>
+          ) : (
+            <p className={`mt-5 text-xs font-bold ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+              {isUrdu ? 'آف لائن موڈ میں رسید کوڈ دستیاب نہیں' : 'No receipt code in offline mode — an officer will review this saved vote.'}
+            </p>
           )}
           <button
             onClick={() => finishVote(receiptCode ? (isUrdu ? `${voter.name} — رسید: ${receiptCode}` : `${voter.name} — Receipt: ${receiptCode}`) : voter.name)}
-            className="mt-6 w-full min-h-[52px] px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-base shadow-lg cursor-pointer"
+            className="mt-6 w-full min-h-[64px] px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xl shadow-lg cursor-pointer"
           >
             {isUrdu ? 'ٹھیک ہے — مکمل' : 'Done'}
           </button>
+          <p className={`mt-3 text-xs font-semibold ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+            {isUrdu ? 'یہ اسکرین خود واپس چلی جائے گی…' : 'This screen goes back by itself in a few seconds…'}
+          </p>
         </div>
       ) : (
         <div className="space-y-4 sm:space-y-6">
@@ -343,22 +366,22 @@ export const BallotView: React.FC<BallotViewProps> = ({
                   backgroundSize: '22px 22px',
                 }}
               />
-              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                <span className="text-[9rem] sm:text-[13rem] font-black tracking-tighter text-emerald-900/[0.05] select-none">
-                  ECP
+              <div className="absolute inset-0 flex items-center justify-center pointer-events-none overflow-hidden">
+                <span className="rotate-[-28deg] text-[5.5rem] sm:text-[10rem] font-black tracking-[0.18em] text-black/[0.07] select-none whitespace-nowrap">
+                  SPECIMEN
                 </span>
               </div>
 
               <div className="relative flex">
                 {/* COUNTERFOIL (perforated stub, as on a real ballot book) */}
-                <div className="hidden md:flex w-16 shrink-0 flex-col items-center justify-between border-r-2 border-dashed border-emerald-950/60 py-4">
+                <div className="flex w-11 sm:w-16 shrink-0 flex-col items-center justify-between border-r-2 border-dashed border-black/70 py-4" aria-hidden="true">
                   <span
                     className="text-[10px] font-black tracking-[0.3em] text-emerald-950/80"
                     style={{ writingMode: 'vertical-rl' }}
                   >
                     COUNTERFOIL — قومی اسمبلی
                   </span>
-                  <div className="w-10 space-y-3">
+                  <div className="w-8 sm:w-10 space-y-3">
                     <div>
                       <div className="h-8 border border-emerald-950/60 bg-white/40" />
                       <p className="mt-1 text-[7px] font-bold text-center leading-tight">Elector No.</p>
@@ -382,10 +405,10 @@ export const BallotView: React.FC<BallotViewProps> = ({
                   <div className="text-center border-b-2 border-emerald-950/80 pb-3">
                     <div className="flex items-start justify-between gap-3">
                       <div className="w-20 text-left">
-                        <p className="text-[8px] sm:text-[9px] font-black uppercase tracking-wide">Serial No.</p>
-                        <p className="text-xs sm:text-sm font-black border border-emerald-950/70 bg-white/50 px-1.5 py-0.5 inline-block">
-                          —
+                        <p className="inline-block border-2 border-black px-1.5 py-0.5 text-[10px] sm:text-xs font-black uppercase tracking-widest">
+                          Specimen
                         </p>
+                        <p className="mt-1 text-[9px] sm:text-[10px] font-bold leading-tight">نمونہ — اصل بیلٹ نہیں</p>
                       </div>
                       <div className="flex-1">
                         <div className="mx-auto w-12 h-12 rounded-full border-2 border-emerald-950 flex items-center justify-center font-black text-sm tracking-widest">
@@ -405,7 +428,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
                         </div>
                       </div>
                     </div>
-                    <div className="mt-3 bg-emerald-950 text-[#dcefd9] py-1.5 px-3">
+                    <div className="mt-3 bg-black text-[#dcefd9] py-1.5 px-3">
                       <p className="text-lg sm:text-2xl font-black tracking-[0.2em]">BALLOT PAPER</p>
                       <p className="text-sm sm:text-lg font-black leading-tight">بیلٹ پیپر — قومی اسمبلی</p>
                     </div>
@@ -414,126 +437,100 @@ export const BallotView: React.FC<BallotViewProps> = ({
                       <span>{pollingStationLabel}</span>
                     </div>
                     <p className="mt-1 text-[10px] sm:text-[11px] font-bold">
-                      Stamp ONE box only — صرف ایک خانے میں مہر لگائیں
+                      Tap ONE candidate only — صرف ایک امیدوار کو چھوئیں
                     </p>
                   </div>
 
-                  {/* OFFICIAL MARKS */}
-                  <div className="mt-3 grid grid-cols-2 gap-3 text-[9px] sm:text-[10px] font-bold">
-                    <div className="border border-emerald-950/60 bg-white/40 px-2 py-1.5">
-                      Official Code Mark: <span className="font-black">—</span>
-                    </div>
-                    <div className="border border-emerald-950/60 bg-white/40 px-2 py-1.5 flex items-end justify-between gap-2">
-                      <span>Assistant Presiding Officer</span>
-                      <span className="font-serif italic text-xs sm:text-sm border-b border-emerald-950/60 px-2">
-                        —
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* COLUMN HEADINGS */}
-                  <div className="mt-4 grid grid-cols-[1.6rem_minmax(0,1fr)_3.6rem_3.6rem] sm:grid-cols-[3rem_minmax(0,1fr)_7rem_7rem] border-2 border-emerald-950/90 bg-emerald-950/[0.08] text-[9px] sm:text-[11px] font-black uppercase">
-                    <div className="px-1 py-2 text-center border-r border-emerald-950/60">S. No.</div>
-                    <div className="px-2 py-2 border-r border-emerald-950/60">Candidate — امیدوار</div>
-                    <div className="px-1 py-2 text-center border-r border-emerald-950/60">Symbol — نشان</div>
-                    <div className="px-1 py-2 text-center">Stamp — مہر</div>
-                  </div>
-
-                  {/* CANDIDATE ROWS — name + symbol only, as printed on a real paper */}
-                  <div className="border-2 border-t-0 border-emerald-950/90" role="radiogroup" aria-label="Candidates">
+                  {/* TAP ONE CANDIDATE — huge symbol + name, one clear tap */}
+                  <p className="mt-4 text-center text-xl sm:text-2xl font-black">
+                    👆 {isUrdu ? 'ایک امیدوار کو چھوئیں' : 'Tap ONE candidate'}
+                  </p>
+                  <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-0 border-2 border-black" role="radiogroup" aria-label="Candidates">
                     {(Array.isArray(candidates) ? candidates : []).map((candidate, index) => {
                       const isSelected = selectedChoice === candidate.name;
                       const urduName = candidate.name_urdu || getLocalizedCandidateName(candidate.name, true);
-                      const urduParty = getLocalizedPartyName(candidate.party, true);
-                      const urduSymbol = getLocalizedSymbolName(candidate.sign_name, true);
-                      const symbolHasUrdu = /[؀-ۿ]/.test(candidate.sign_name);
-
                       return (
                         <div
                           key={candidate.id}
                           id={`ballot-candidate-${candidate.id}`}
                           role="radio"
                           aria-checked={isSelected}
-                          aria-label={`${candidate.name}, ${urduName}, ${candidate.party}, symbol ${candidate.sign_name}`}
+                          aria-label={`${candidate.name}, ${urduName}, symbol ${candidate.sign_name}`}
                           tabIndex={0}
                           onKeyDown={(e)=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();handleSelectChoice(candidate.name);}}}
                           onClick={() => handleSelectChoice(candidate.name)}
-                          className={`grid grid-cols-[1.6rem_minmax(0,1fr)_3.6rem_3.6rem] sm:grid-cols-[3rem_minmax(0,1fr)_7rem_7rem] items-stretch cursor-pointer transition-colors ${
-                            index > 0 ? 'border-t border-emerald-950/70' : ''
-                          } ${isSelected ? 'bg-emerald-200/80' : 'bg-white/35 hover:bg-white/60'}`}
+                          className={`relative overflow-hidden flex items-center gap-3 min-h-[148px] p-3 sm:p-4 cursor-pointer border-black active:bg-black/5 ${index % 2 === 0 ? 'sm:border-r-2' : ''} border-b-2 last:border-b-0 sm:[&:nth-last-child(-n+2)]:border-b-0 ${isSelected ? 'bg-white/60' : 'bg-transparent hover:bg-white/40'}`}
                         >
-                          <div className="flex items-center justify-center border-r border-emerald-950/60 font-black text-sm sm:text-base">
+                          <span className="absolute top-2 left-2 w-8 h-8 rounded-full border-2 border-black text-black font-black flex items-center justify-center">
                             {index + 1}
-                          </div>
-
-                          <div className="px-2 sm:px-3 py-2.5 border-r border-emerald-950/60 min-w-0">
-                            <h3 className="text-base sm:text-xl font-black leading-snug break-words">
-                              {candidate.name}
-                            </h3>
-                            {urduName !== candidate.name && (
-                              <p className="text-sm sm:text-lg font-bold leading-snug break-words">{urduName}</p>
+                          </span>
+                          {/* BIG black line symbol — picture first */}
+                          <div className="w-28 h-28 sm:w-32 sm:h-32 shrink-0 flex items-center justify-center">
+                            {renderSymbolIcon(
+                              candidate.sign_icon || candidate.sign_name,
+                              'w-28 h-28 sm:w-32 sm:h-32',
+                              candidate.sign_image_url,
+                              true
                             )}
-                            <p className="text-[10px] sm:text-xs font-bold text-slate-700 break-words">
-                              {candidate.party}
-                              {urduParty !== candidate.party ? ` — ${urduParty}` : ''}
-                            </p>
                           </div>
-
-                          <div className="flex flex-col items-center justify-center border-r border-emerald-950/60 px-1 py-2">
-                            <div className="w-10 h-10 sm:w-14 sm:h-14 flex items-center justify-center">
-                              {renderSymbolIcon(
-                                candidate.sign_icon || candidate.sign_name,
-                                'w-9 h-9 sm:w-12 sm:h-12 text-slate-950',
-                                candidate.sign_image_url
-                              )}
-                            </div>
-                            <p className="text-[10px] sm:text-[10px] font-black text-center leading-tight">
+                          <div className="flex-1 min-w-0 text-black">
+                            {/* Urdu name prominent, English small */}
+                            <h3 className="text-3xl sm:text-4xl font-black leading-snug break-words" dir="rtl" lang="ur">
+                              {urduName}
+                            </h3>
+                            <p className="text-sm sm:text-base font-bold leading-tight break-words mt-1">
+                              {candidate.name}
+                            </p>
+                            <p className="text-xs sm:text-sm font-bold break-words">
                               {candidate.sign_name}
                             </p>
-                            {!symbolHasUrdu && urduSymbol !== candidate.sign_name && (
-                              <p className="text-[10px] sm:text-[10px] font-bold text-center leading-tight">
-                                {urduSymbol}
-                              </p>
-                            )}
                           </div>
-
-                          <div className="flex items-center justify-center p-1.5 sm:p-2">
-                            <div
-                              className={`w-full h-full min-h-[3.8rem] border-2 border-dashed flex flex-col items-center justify-center gap-0.5 ${
-                                isSelected
-                                  ? 'border-blue-900 bg-blue-100/50'
-                                  : 'border-emerald-950/50'
-                              }`}
-                            >
-                              {isSelected ? (
-                                <div className="flex flex-col items-center justify-center border-[3px] border-blue-900 text-blue-900 rounded-full w-11 h-11 sm:w-[4.2rem] sm:h-[4.2rem] -rotate-12 bg-white/60">
-                                  <Stamp className="w-5 h-5 sm:w-6 sm:h-6" />
-                                  <span className="text-[8px] sm:text-[9px] font-black tracking-widest">VOTED</span>
-                                </div>
-                              ) : (
-                                <>
-                                  <Stamp className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-950/40" />
-                                  <span className="text-[7px] sm:text-[8px] font-black tracking-widest text-emerald-950/50 text-center leading-tight">
-                                    STAMP HERE
-                                  </span>
-                                </>
-                              )}
-                            </div>
+                          {/* Stamp box */}
+                          <div className="relative shrink-0 w-20 h-20 sm:w-24 sm:h-24 border-2 border-black flex items-center justify-center bg-white/30">
+                            {!isSelected && (
+                              <span className="text-[10px] font-black uppercase text-black/50 text-center px-1">
+                                {isUrdu ? 'یہاں مہر لگائیں' : 'Stamp here'}
+                              </span>
+                            )}
+                            {isSelected && (
+                              <span
+                                aria-hidden="true"
+                                className="absolute inset-0 flex items-center justify-center mix-blend-multiply"
+                                style={{ transform: 'rotate(-11deg)' }}
+                              >
+                                <span
+                                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-full border-[5px] border-blue-900/85 text-blue-900/90 flex items-center justify-center text-5xl sm:text-6xl font-black"
+                                  style={{
+                                    backgroundImage: 'radial-gradient(circle at 30% 30%, rgba(30,58,138,0.20) 1.5px, transparent 2px), radial-gradient(circle at 70% 65%, rgba(30,58,138,0.16) 1.5px, transparent 2px)',
+                                    backgroundSize: '9px 9px, 13px 13px',
+                                    textShadow: '1px 1px 0 rgba(30,58,138,0.35)',
+                                  }}
+                                >
+                                  ✓
+                                </span>
+                              </span>
+                            )}
                           </div>
                         </div>
                       );
                     })}
                     {candidates.length === 0 && (
-                      <p className="py-8 text-center text-sm font-black">
-                        No candidates on this ballot paper yet — the officer adds them in Admin.
+                      <p className="py-8 text-center text-base font-black">
+                        No candidates yet. Please ask the officer for help.
                       </p>
                     )}
                   </div>
 
                   {/* FOOTER */}
-                  <div className="mt-3 border-t-2 border-dashed border-emerald-950/60 pt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs font-black">
-                    <span>Stamp one candidate only, then press Cast Vote below.</span>
-                    <span className="uppercase tracking-widest">Specimen for demonstration</span>
+                  <div className="mt-3 border-t-2 border-black pt-2 text-center text-black">
+                    <p className="text-sm sm:text-base font-black uppercase tracking-wide">
+                      National Assembly — Constituency: {constituencyLabel}
+                    </p>
+                    <p className="text-xs font-bold">قومی اسمبلی — {pollingStationLabel}</p>
+                    <p className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs font-black">
+                      <span>Tap one box, then tap the big green button below.</span>
+                      <span className="uppercase tracking-widest border border-black px-1.5 py-0.5">Specimen — نمونہ</span>
+                    </p>
                   </div>
                 </div>
               </div>
@@ -541,31 +538,34 @@ export const BallotView: React.FC<BallotViewProps> = ({
           )}
 
           {submitError && (
-            <div className="p-3.5 rounded-2xl bg-rose-500/10 border-2 border-rose-500 text-rose-600 dark:text-rose-300 text-sm font-bold text-center">
+            <div role="alert" className="p-4 rounded-2xl bg-rose-500/10 border-2 border-rose-500 text-rose-600 dark:text-rose-300 text-base font-bold text-center">
               {submitError}
+              <span className="block mt-1">
+                {isUrdu ? 'سبز بٹن دوبارہ دبائیں۔' : 'Tap the big green button to try again.'}
+              </span>
             </div>
           )}
 
           {showConfirm && selectedChoice && !isSubmitting && (
             <div role="alert" className="p-4 rounded-2xl bg-amber-500/15 border-2 border-amber-500 text-center">
-              <p className="font-black text-base sm:text-lg">
-                {isUrdu ? 'کیا آپ یقینی ہیں؟ آپ کا ووٹ: ' : 'Are you sure? Your vote: '}
+              <p className="font-black text-xl sm:text-2xl">
+                {isUrdu ? 'آپ کا ووٹ: ' : 'Your vote: '}
                 {getLocalizedCandidateName(selectedChoice, isUrdu)}
               </p>
-              <p className="text-sm font-semibold mt-1">{isUrdu ? 'ووٹ ڈالنے کے بعد اسے تبدیل نہیں کیا جا سکتا۔' : 'A cast vote cannot be changed. Tap Confirm below, or tap another candidate to change.'}</p>
+              <p className="text-base font-semibold mt-1">{isUrdu ? 'مکمل کرنے کے لیے بڑا سبز بٹن دبائیں۔ بدلنے کے لیے دوسرا امیدوار چھوئیں۔' : 'Tap the big green button to finish. To change, tap another candidate.'}</p>
             </div>
           )}
 
           {/* BOTTOM ACTION BAR: SELECTED CANDIDATE & CAST VOTE BUTTON */}
           <div
-            className={`p-4 sm:p-6 rounded-3xl border-2 shadow-xl flex flex-col sm:flex-row items-center justify-between gap-4 transition-all ${
+            className={`sticky bottom-2 z-10 p-4 sm:p-5 rounded-3xl border-2 shadow-xl flex flex-col sm:flex-row items-center justify-between gap-3 transition-all ${
               isLight ? 'bg-white border-blue-200' : 'bg-slate-900/95 border-slate-800'
             }`}
           >
             {/* Selected Choice Notice */}
             <div className="flex items-center space-x-2 w-full sm:w-auto">
-              <span className="text-xs sm:text-sm font-bold text-slate-500 dark:text-slate-400">
-                {isUrdu ? 'منتخب امیدوار:' : 'Selected:'}
+              <span className="text-sm sm:text-base font-bold text-slate-500 dark:text-slate-400">
+                {selectedChoice ? (isUrdu ? 'آپ نے چنا:' : 'You picked:') : '👆'}
               </span>
               <div className="text-lg sm:text-xl font-black truncate">
                 {selectedChoice ? (
@@ -573,8 +573,8 @@ export const BallotView: React.FC<BallotViewProps> = ({
                     {getLocalizedCandidateName(selectedChoice, isUrdu)}
                   </span>
                 ) : (
-                  <span className="text-slate-400 dark:text-slate-600 italic">
-                    {isUrdu ? 'کوئی انتخاب نہیں کیا گیا' : 'No candidate selected yet'}
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {isUrdu ? 'پہلے اوپر ایک امیدوار چھوئیں' : 'First tap a candidate above'}
                   </span>
                 )}
               </div>
@@ -605,7 +605,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
                 id="submit-ballot-btn"
                 onClick={() => { if (!showConfirm) { cyberSound.playClick(); setShowConfirm(true); } else { handleSubmitVote(); } }}
                 disabled={!selectedChoice || isSubmitting}
-                className={`px-6 py-3.5 sm:py-4 rounded-2xl font-black text-sm sm:text-base flex items-center space-x-2.5 shadow-xl transition-all cursor-pointer ${
+                className={`flex-1 sm:flex-none justify-center min-h-[72px] px-8 py-4 rounded-2xl font-black text-xl sm:text-2xl flex items-center space-x-2.5 shadow-xl transition-all cursor-pointer ${
                   !selectedChoice || isSubmitting
                     ? isLight
                       ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-300'
@@ -620,7 +620,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
                       ? 'ووٹ درج ہو رہا ہے...'
                       : 'Casting Vote...'
                     : showConfirm
-                    ? isUrdu ? 'تصدیق کریں — ووٹ ڈالیں' : 'Confirm — Cast Vote'
+                    ? isUrdu ? '✓ تصدیق — ووٹ ڈالیں' : '✓ Confirm — Cast Vote'
                     : isUrdu
                     ? 'ووٹ ڈالیں'
                     : 'Cast Vote'}

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Vote,
   UserPlus,
@@ -12,14 +12,20 @@ import {
   CloudDownload,
   ChevronDown,
   ShieldCheck,
+  Volume2,
+  MousePointerClick,
+  Stamp,
 } from 'lucide-react';
 import { cyberSound } from '../services/soundEffects';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
 import { usePWA } from '../hooks/usePWA';
 import { getAppMode, setAppMode, isAppShell, type AppMode } from '../services/deviceMode';
+import { speakKioskPrompt, type KioskLanguage } from './Header';
 
 interface CastVoteKioskProps {
+  /** 'ps' = Pashto (partial): key strings below; rest falls back to Urdu. */
+  kioskLanguage?: KioskLanguage;
   onStartCastVote: () => void;
   onGoToEnroll: () => void;
   onViewResults?: () => void;
@@ -28,6 +34,7 @@ interface CastVoteKioskProps {
 }
 
 export const CastVoteKiosk: React.FC<CastVoteKioskProps> = ({
+  kioskLanguage,
   onStartCastVote,
   onGoToEnroll,
   onViewResults,
@@ -36,6 +43,13 @@ export const CastVoteKiosk: React.FC<CastVoteKioskProps> = ({
 }) => {
   const { isLight } = useTheme();
   const { isUrdu } = useLanguage();
+  const lang: KioskLanguage = kioskLanguage ?? (isUrdu ? 'ur' : 'en');
+  const isPashto = lang === 'ps';
+  /** Key-string picker: English / Urdu / Pashto (partial). */
+  const L = (en: string, ur: string, ps: string) => (isPashto ? ps : isUrdu ? ur : en);
+
+  // Stop any spoken prompt when leaving the kiosk home screen.
+  useEffect(() => () => { try { window.speechSynthesis?.cancel(); } catch { /* no-op */ } }, []);
   const {
     isOnline,
     isInstallable,
@@ -115,16 +129,10 @@ export const CastVoteKiosk: React.FC<CastVoteKioskProps> = ({
   };
 
   const statusText = isOnline
-    ? isUrdu
-      ? 'آن لائن — تیار ہے'
-      : 'Online — Ready'
+    ? L('Online — Ready', 'آن لائن — تیار ہے', 'آنلاین — چمتو دی')
     : hasSavedData
-    ? isUrdu
-      ? 'آف لائن — محفوظ ڈیٹا سے تیار ہے'
-      : 'Offline — Ready with saved data'
-    : isUrdu
-    ? 'آف لائن — ڈیوائس تیار نہیں'
-    : 'Offline — Device not prepared yet';
+    ? L('Offline — Ready with saved data', 'آف لائن — محفوظ ڈیٹا سے تیار ہے', 'آفلاین — له خوندي معلوماتو سره چمتو دی')
+    : L('Offline — Device not prepared yet', 'آف لائن — ڈیوائس تیار نہیں', 'آفلاین — وسیله لا چمتو نه ده');
 
   return (
     <div className="w-full max-w-xl mx-auto px-3 sm:px-6 py-6 sm:py-10 flex flex-col items-center justify-center min-h-[65vh]">
@@ -171,14 +179,12 @@ export const CastVoteKiosk: React.FC<CastVoteKioskProps> = ({
           </div>
         </div>
 
-        <h1 className={`text-2xl sm:text-3xl font-black font-display tracking-tight ${isLight ? 'text-blue-950' : 'text-white'}`}>
-          {isUrdu ? 'بائیو میٹرک ووٹنگ بوتھ' : 'Biometric Voting Kiosk'}
+        <h1 className={`text-3xl sm:text-4xl font-black font-display tracking-tight ${isLight ? 'text-blue-950' : 'text-white'}`}>
+          {L('Biometric Voting Kiosk', 'بائیو میٹرک ووٹنگ بوتھ', 'بایومیټریک رایه ورکولو کیوسک')}
         </h1>
 
-        <p className={`text-sm mt-1.5 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
-          {isUrdu
-            ? 'چہرے کی تصدیق کریں اور اپنا ووٹ ڈالیں۔'
-            : 'Verify your face and cast your vote.'}
+        <p className={`text-base sm:text-lg font-bold mt-2 ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
+          {L('Verify your face and cast your vote.', 'چہرے کی تصدیق کریں اور اپنا ووٹ ڈالیں۔', 'خپل مخ تایید کړئ او رایه ورکړئ۔')}
         </p>
 
         {/* ONE quiet status line */}
@@ -187,8 +193,8 @@ export const CastVoteKiosk: React.FC<CastVoteKioskProps> = ({
           <span>{statusText}</span>
           {(cachedCandidatesCount > 0 || cachedVotersCount > 0) && (
             <span>
-              • {cachedCandidatesCount} {isUrdu ? 'امیدوار' : 'candidates'} • {cachedVotersCount}{' '}
-              {isUrdu ? 'ووٹر' : 'voters'}
+              • {cachedCandidatesCount} {L('candidates', 'امیدوار', 'نوماندان')} • {cachedVotersCount}{' '}
+              {L('voters', 'ووٹر', 'رایه ورکوونکي')}
             </span>
           )}
         </div>
@@ -197,34 +203,61 @@ export const CastVoteKiosk: React.FC<CastVoteKioskProps> = ({
         <button
           id="start-cast-vote-btn"
           onClick={handleStart}
-          className="fv-sheen mt-7 w-full max-w-sm py-4 sm:py-5 px-6 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white font-black text-lg sm:text-xl flex items-center justify-center gap-3 transition active:scale-[0.98] cursor-pointer shadow-xl shadow-emerald-600/30"
+          className="fv-sheen mt-7 w-full max-w-md min-h-[92px] py-6 sm:py-7 px-6 rounded-[28px] bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white font-black text-3xl sm:text-4xl flex items-center justify-center gap-3 transition active:scale-[0.98] cursor-pointer shadow-2xl shadow-emerald-600/40 border-4 border-emerald-300/60"
         >
-          <Vote className="w-7 h-7 shrink-0" />
-          <span>{isUrdu ? 'ووٹ ڈالیں' : 'Cast Vote'}</span>
+          <Vote className="w-11 h-11 shrink-0" />
+          <span>{L('Cast Vote', 'ووٹ ڈالیں', 'رایه ورکړئ')}</span>
         </button>
 
-        {/* THREE SIMPLE STEPS */}
-        <div className="mt-6 w-full max-w-md grid grid-cols-3 gap-2" aria-label="How to vote">
+        {/* THREE PICTURE STEPS — icon first, words second */}
+        <div className="mt-7 w-full max-w-md grid grid-cols-3 gap-2 sm:gap-3" aria-label="How to vote">
           {[
-            { number: '1', en: 'Tap Cast Vote', ur: 'ووٹ ڈالیں دبائیں' },
-            { number: '2', en: 'Face check', ur: 'چہرے کی تصدیق' },
-            { number: '3', en: 'Pick & confirm', ur: 'منتخب کر کے تصدیق کریں' },
+            { number: '1', icon: MousePointerClick, en: 'Tap Cast Vote', ur: 'ووٹ ڈالیں دبائیں', ps: 'رایه ورکړئ ووهئ' },
+            { number: '2', icon: ScanFace, en: 'Face check', ur: 'چہرے کی تصدیق', ps: 'د مخ تایید' },
+            { number: '3', icon: Stamp, en: 'Pick & confirm', ur: 'منتخب کر کے تصدیق کریں', ps: 'وټاکئ او تایید کړئ' },
           ].map((step) => (
             <div
               key={step.number}
-              className={`flex flex-col items-center gap-1.5 py-3 px-1 rounded-2xl border ${
-                isLight ? 'bg-slate-50 border-slate-200' : 'bg-slate-900/80 border-slate-800'
+              className={`relative flex flex-col items-center gap-2 py-4 px-1 rounded-3xl border-2 ${
+                isLight ? 'bg-emerald-50 border-emerald-200' : 'bg-slate-900/80 border-emerald-800'
               }`}
             >
-              <div className="w-6 h-6 rounded-full bg-gradient-to-br from-emerald-600 to-teal-500 text-white flex items-center justify-center text-xs font-black shadow-md shadow-emerald-600/25">
+              <span className="absolute -top-2.5 start-2.5 w-7 h-7 rounded-full bg-gradient-to-br from-emerald-600 to-teal-500 text-white flex items-center justify-center text-sm font-black shadow-md">
                 {step.number}
-              </div>
-              <div className={`text-[11px] sm:text-xs font-bold leading-tight ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
-                {isUrdu ? step.ur : step.en}
+              </span>
+              <step.icon className={`w-11 h-11 sm:w-12 sm:h-12 ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`} />
+              <div className={`text-sm sm:text-base font-black leading-tight ${isLight ? 'text-slate-800' : 'text-slate-100'}`}>
+                {isPashto ? step.ps : isUrdu ? step.ur : step.en}
               </div>
             </div>
           ))}
         </div>
+
+        {/* AUDIO PROMPT — tap only, never autoplay; silent if no voice */}
+        <button
+          type="button"
+          id="kiosk-listen-btn"
+          onClick={() =>
+            speakKioskPrompt(
+              L(
+                'How to vote. Step 1: tap the big green Cast Vote button. Step 2: look at the camera and blink. Step 3: pick your candidate and confirm.',
+                'ووٹ کیسے ڈالیں۔ مرحلہ 1: بڑا سبز ووٹ ڈالیں بٹن دبائیں۔ مرحلہ 2: کیمرے کو دیکھیں اور پلک جھپکائیں۔ مرحلہ 3: امیدوار منتخب کر کے تصدیق کریں۔',
+                'رایه څنګه ورکړئ۔ لومړی ګام: لوی شین رایه ورکړئ تڼۍ ووهئ۔ دویم ګام: کامرې ته وګورئ او سترګې وپړکوئ۔ دریم ګام: نوماند وټاکئ او تایید کړئ۔'
+              ),
+              lang
+            )
+          }
+          className="mt-5 inline-flex items-center gap-2.5 min-h-[60px] px-7 rounded-full bg-blue-600 hover:bg-blue-500 text-white font-black text-xl cursor-pointer transition active:scale-95 shadow-lg shadow-blue-600/30"
+        >
+          <Volume2 className="w-8 h-8 shrink-0" />
+          <span>{L('Listen', 'سنیں', 'واورئ')}</span>
+        </button>
+
+        {isPashto && (
+          <p className={`mt-2 text-[11px] font-semibold ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+            پښتو (partial) — ځینې متنونه په اردو کې دي · Pashto is partial: some text stays in Urdu.
+          </p>
+        )}
 
         {/* SECONDARY ACTIONS */}
         <div className="mt-6 pt-5 border-t w-full grid grid-cols-2 gap-3 border-slate-200 dark:border-slate-800">
@@ -233,14 +266,14 @@ export const CastVoteKiosk: React.FC<CastVoteKioskProps> = ({
               cyberSound.playClick();
               onGoToEnroll();
             }}
-            className={`w-full py-3 px-4 rounded-2xl border flex items-center justify-center gap-2 font-bold text-sm cursor-pointer transition ${
+            className={`w-full min-h-[64px] py-4 px-4 rounded-2xl border-2 flex items-center justify-center gap-2 font-black text-base sm:text-lg cursor-pointer transition ${
               isLight
                 ? 'bg-white hover:bg-slate-50 text-slate-800 border-slate-300'
                 : 'bg-slate-900 hover:bg-slate-800 text-slate-100 border-slate-700'
             }`}
           >
-            <UserPlus className="w-5 h-5 shrink-0" />
-            <span>{isUrdu ? 'نیا ووٹر رجسٹر کریں' : 'Register New Voter'}</span>
+            <UserPlus className="w-7 h-7 shrink-0" />
+            <span>{L('Register New Voter', 'نیا ووٹر رجسٹر کریں', 'نوی رایه ورکوونکی ثبت کړئ')}</span>
           </button>
 
           <button
@@ -248,14 +281,14 @@ export const CastVoteKiosk: React.FC<CastVoteKioskProps> = ({
               cyberSound.playClick();
               onViewResults?.();
             }}
-            className={`w-full py-3 px-4 rounded-2xl border flex items-center justify-center gap-2 font-bold text-sm cursor-pointer transition ${
+            className={`w-full min-h-[64px] py-4 px-4 rounded-2xl border-2 flex items-center justify-center gap-2 font-black text-base sm:text-lg cursor-pointer transition ${
               isLight
                 ? 'bg-white hover:bg-slate-50 text-slate-800 border-slate-300'
                 : 'bg-slate-900 hover:bg-slate-800 text-slate-100 border-slate-700'
             }`}
           >
-            <Trophy className="w-5 h-5 shrink-0" />
-            <span>{isUrdu ? 'نتائج دیکھیں' : 'View Results'}</span>
+            <Trophy className="w-7 h-7 shrink-0" />
+            <span>{L('View Results', 'نتائج دیکھیں', 'پایلې وګورئ')}</span>
           </button>
         </div>
       </div>

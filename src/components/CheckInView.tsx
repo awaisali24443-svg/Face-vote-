@@ -4,8 +4,10 @@ import {
   Vote,
   UserX,
   ShieldCheck,
-  ShieldAlert,
   ArrowLeft,
+  ArrowRight,
+  Eye,
+  Volume2,
   CheckCircle2,
   Lock,
   UserPlus,
@@ -17,6 +19,7 @@ import {
   FullFaceValidation,
   extractMotionSnapshot,
   evaluateMicroMotion,
+  detectHeadTurn,
   FacialMotionSnapshot,
   MicroMotionResult,
 } from '../services/faceApi';
@@ -27,9 +30,12 @@ import { cyberSound } from '../services/soundEffects';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
 import { offlineStorage } from '../services/offlineStorage';
+import { speakKioskPrompt, type KioskLanguage } from './Header';
 import { isDeviceMode } from '../services/deviceMode';
 
 interface CheckInViewProps {
+  /** 'ps' = Pashto (partial): key strings only; rest falls back to Urdu. */
+  kioskLanguage?: KioskLanguage;
   onProceedToBallot: (voter: Voter, ballotToken?: string | null) => void;
   onGoToEnroll: () => void;
   onViewResults?: () => void;
@@ -80,6 +86,7 @@ function checkBlinkInHistory(
 }
 
 export const CheckInView: React.FC<CheckInViewProps> = ({
+  kioskLanguage,
   onProceedToBallot,
   onGoToEnroll,
   onViewResults,
@@ -88,6 +95,10 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
 }) => {
   const { isLight } = useTheme();
   const { isUrdu } = useLanguage();
+  const lang: KioskLanguage = kioskLanguage ?? (isUrdu ? 'ur' : 'en');
+  const isPashto = lang === 'ps';
+  /** Key-string picker: English / Urdu / Pashto (partial). */
+  const L = (en: string, ur: string, ps: string) => (isPashto ? ps : isUrdu ? ur : en);
   const [isKioskMode, setIsKioskMode] = useState<boolean>(true);
   // Public roll counts from /api/config — used to stop the camera opening
   // when nobody can possibly match (empty voter roll).
@@ -123,6 +134,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
   const [matchedVoter, setMatchedVoter] = useState<Voter | null>(null);
   const [ballotToken, setBallotToken] = useState<string | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
 
   // Live face tracking states
   const [facePresent, setFacePresent] = useState<boolean>(false);
@@ -150,10 +162,34 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
   const consecutiveFaceFramesRef = useRef<number>(0);
   const autoScanTriggeredRef = useRef<boolean>(false);
 
-  // Vitality & Micro-Motion
+  // Vitality & Micro-Motion — the working, easy liveness check:
+  // a natural blink OR small face movement is enough. Easy + working
+  // beats security here (Awais, expo): nothing below may fail a real
+  // person standing in front of the camera.
   const motionHistoryRef = useRef<FacialMotionSnapshot[]>([]);
   const [microMotion, setMicroMotion] = useState<MicroMotionResult | null>(null);
   const [spoofWarning, setSpoofWarning] = useState<boolean>(false);
+  const [livenessReady, setLivenessReady] = useState<boolean>(false);
+
+  // OPTIONAL bonus only — never a gate, never a timeout, never a fail.
+  // If the voter happens to turn their head the shown way, a green
+  // tick appears. Ignoring it changes nothing.
+  const [bonusDirection, setBonusDirection] = useState<'left' | 'right'>(() =>
+    Math.random() < 0.5 ? 'left' : 'right'
+  );
+  const bonusDirectionRef = useRef(bonusDirection);
+  const [bonusDone, setBonusDone] = useState<boolean>(false);
+
+  const resetBonus = useCallback(() => {
+    const dir = Math.random() < 0.5 ? 'left' : 'right';
+    bonusDirectionRef.current = dir;
+    setBonusDirection(dir);
+    setBonusDone(false);
+    setLivenessReady(false);
+  }, []);
+
+  // Stop any spoken prompt when leaving check-in.
+  useEffect(() => () => { try { window.speechSynthesis?.cancel(); } catch { /* no-op */ } }, []);
 
   useEffect(() => {
     statusRef.current = status;
@@ -169,9 +205,11 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
     try {
       if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         setCameraError(
-          isUrdu
-            ? 'کیمرہ سپورٹ دستیاب نہیں ہے۔ بائیو میٹرک تصدیق کے لیے لائیو کیمرہ ضروری ہے۔'
-            : 'Camera access is not supported. A live optical sensor is required for biometric voter check-in.'
+          L(
+            'Camera not found. Ask the officer for help.',
+            'کیمرہ نہیں ملا۔ افسر سے مدد مانگیں۔',
+            'کامره ونه موندل شوه۔ له افسر څخه مرسته وغواړئ۔'
+          )
         );
         return;
       }
@@ -184,7 +222,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
         video: {
           width: { ideal: 1280 },
           height: { ideal: 720 },
-          facingMode: 'user',
+          facingMode,
         },
       });
 
@@ -209,15 +247,19 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
 
       setCameraError(
         isPermDenied
-          ? isUrdu
-            ? 'کیمرے کی اجازت نہیں دی گئی۔ انتخابی شفافیت اور لائیو بائیو میٹرک کے لیے کیمرہ لازمی ہے۔'
-            : 'Camera permission was denied. Live optical verification is mandatory to prevent election fraud.'
-          : isUrdu
-          ? 'کیمرہ شروع نہیں ہو سکا۔ برائے مہربانی دوبارہ کوشش کریں۔'
-          : 'Unable to start camera sensor. Please ensure your camera is connected and retry.'
+          ? L(
+              'Camera is off. Tap "Allow" when the phone asks.',
+              'کیمرہ بند ہے۔ فون پوچھے تو "اجازت دیں" دبائیں۔',
+              'کامره بنده ده۔ کله چې تلیفون وپوښتي، "اجازه ورکړئ" ووهئ۔'
+            )
+          : L(
+              'Camera did not start. Tap Retry.',
+              'کیمرہ شروع نہیں ہوا۔ دوبارہ کوشش دبائیں۔',
+              'کامره پیل نه شوه۔ بیا هڅه ووهئ۔'
+            )
       );
     }
-  }, [isUrdu]);
+  }, [lang, facingMode]); // eslint-disable-line react-hooks/exhaustive-deps -- L follows lang
 
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
@@ -232,6 +274,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
   // When leaving kiosk mode, start camera
   useEffect(() => {
     if (!isKioskMode) {
+      resetBonus();
       startCamera();
     } else {
       stopCamera();
@@ -239,7 +282,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
     return () => {
       stopCamera();
     };
-  }, [isKioskMode, startCamera, stopCamera]);
+  }, [isKioskMode, startCamera, stopCamera, resetBonus]);
 
   // Execute Match against Voter Registry (Online & Offline)
   const executeMatch = useCallback(async () => {
@@ -339,10 +382,9 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
   const handleVerify = useCallback(async () => {
     if (isLivenessActiveRef.current || !facePresent) return;
 
-    // Liveness gate: a live person must show a blink or natural micro-motion,
-    // and a static-spoof flag blocks verification outright. Previously the
-    // blink/motion analysis was displayed but never checked — a printed
-    // photo held still would verify.
+    // Easy liveness: a blink OR natural micro-motion is enough, and
+    // only a clearly static image is turned away. The optional
+    // head-turn bonus plays no part in this decision.
     const blinkSeen =
       earHistoryRef.current.length >= 8 &&
       checkBlinkInHistory(earHistoryRef.current, sensitivityRef.current).isBlink;
@@ -356,10 +398,9 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
     setIsLivenessActive(true);
     setStatus('checking_liveness');
 
-    // Run quick verification window
     setTimeout(() => {
       executeMatch();
-    }, 900);
+    }, 400);
   }, [facePresent, executeMatch, microMotion, spoofWarning]);
 
   // The tracking loop below must NOT depend on handleVerify: it changes
@@ -378,7 +419,8 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
     setIsLivenessActive(false);
     autoScanTriggeredRef.current = false;
     consecutiveFaceFramesRef.current = 0;
-  }, []);
+    resetBonus();
+  }, [resetBonus]);
 
   // Back to Kiosk
   const handleBackToKiosk = useCallback(() => {
@@ -429,13 +471,14 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
             setFullFaceValidation(res.fullFaceValidation || null);
 
             // Micro-motion vitality tracking
+            let motionRes: MicroMotionResult | null = null;
             const motionSnap = extractMotionSnapshot(res.landmarks, res.ear, res.headTilt || 0);
             if (motionSnap) {
               motionHistoryRef.current.push(motionSnap);
               if (motionHistoryRef.current.length > 30) {
                 motionHistoryRef.current.shift();
               }
-              const motionRes = evaluateMicroMotion(motionHistoryRef.current);
+              motionRes = evaluateMicroMotion(motionHistoryRef.current);
               setMicroMotion(motionRes);
               setSpoofWarning(motionRes.isStaticSpoof);
             }
@@ -457,9 +500,26 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
 
             consecutiveFaceFramesRef.current += 1;
 
-            // Auto-trigger verification after steady face presence
+            // Easy evidence: blink OR micro-motion (same rule as
+            // handleVerify). Green "Good!" feedback as soon as seen.
+            const blinkSeen =
+              earHistoryRef.current.length >= 8 && blinkRes.isBlink;
+            const motionOk =
+              !!motionRes && motionRes.hasMotion && !motionRes.isStaticSpoof;
+            const evidence = (blinkSeen || motionOk) && !motionRes?.isStaticSpoof;
+            setLivenessReady((prev) => (prev === evidence ? prev : evidence));
+
+            // Optional bonus tick — purely decorative, never blocking.
+            if (detectHeadTurn(res.landmarks) === bonusDirectionRef.current) {
+              setBonusDone((prev) => (prev ? prev : true));
+            }
+
+            // Auto-verify fast: ~18 steady frames (about 1.5-2.5 s)
+            // with blink/motion evidence. No evidence yet = keep
+            // waiting with a friendly hint, never an auto-failure.
             if (
-              consecutiveFaceFramesRef.current > 45 &&
+              evidence &&
+              consecutiveFaceFramesRef.current > 18 &&
               !autoScanTriggeredRef.current &&
               !isLivenessActiveRef.current &&
               statusRef.current === 'position_face'
@@ -473,6 +533,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
             setCurrentBox(null);
             consecutiveFaceFramesRef.current = 0;
             autoScanTriggeredRef.current = false;
+            setLivenessReady(false);
           }
         } catch {
           // ignore detection frame drops
@@ -508,7 +569,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
               <UserX className="w-8 h-8" />
             </div>
             <h2 className={`text-xl sm:text-2xl font-black ${isLight ? 'text-slate-900' : 'text-white'}`}>
-              {isUrdu ? 'ابھی کوئی ووٹر رجسٹرڈ نہیں ہے' : 'No voters registered yet'}
+              {L('No voters registered yet', 'ابھی کوئی ووٹر رجسٹرڈ نہیں ہے', 'لا هیڅ رایه ورکوونکی ثبت نه دی')}
             </h2>
             <p className={`mt-3 text-sm sm:text-base leading-relaxed ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
               {isUrdu
@@ -524,7 +585,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
               className="mt-6 w-full min-h-[56px] px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-base sm:text-lg shadow-lg flex items-center justify-center gap-2 transition cursor-pointer"
             >
               <UserPlus className="w-6 h-6" />
-              <span>{isUrdu ? 'ایڈمن — ووٹر رجسٹر کریں' : 'Open Admin — Register Voters'}</span>
+              <span>{L('Open Admin — Register Voters', 'ایڈمن — ووٹر رجسٹر کریں', 'اډمین — رایه ورکوونکي ثبت کړئ')}</span>
             </button>
             <button
               onClick={() => {
@@ -538,7 +599,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
               }`}
             >
               <ArrowLeft className="w-5 h-5" />
-              <span>{isUrdu ? 'واپس' : 'Back'}</span>
+              <span>{L('Back', 'واپس', 'بیرته')}</span>
             </button>
           </div>
         </div>
@@ -546,6 +607,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
     }
     return (
       <CastVoteKiosk
+        kioskLanguage={lang}
         onStartCastVote={() => {
           if (!rollCounts) {
             // Roll counts not loaded yet: do not open a camera that may
@@ -590,7 +652,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
           }`}
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>{isUrdu ? 'واپس جائیں' : 'Back'}</span>
+          <span>{L('Back', 'واپس جائیں', 'بیرته')}</span>
         </button>
 
         {/* Simple Status Pill */}
@@ -616,35 +678,132 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
           />
           <span>
             {isLivenessActive || status === 'matching'
-              ? isUrdu
-                ? 'تصدیق جاری ہے...'
-                : 'Verifying...'
+              ? L('Verifying...', 'تصدیق جاری ہے...', 'تایید روان دی...')
               : facePresent
-              ? isUrdu
-                ? 'چہرہ مل گیا'
-                : 'Face Detected'
-              : isUrdu
-              ? 'کیمرے کے سامنے آئیں'
-              : 'Position Face in Camera'}
+              ? L('Face Detected', 'چہرہ مل گیا', 'مخ وموندل شو')
+              : L('Position Face in Camera', 'کیمرے کے سامنے آئیں', 'مخ کامرې ته ونیسئ')}
           </span>
         </div>
       </div>
 
-      {/* Camera Error Message */}
+      {/* Camera help — simple words, picture steps, big Retry */}
       {cameraError && (
-        <div className="w-full p-4 rounded-2xl bg-rose-500/10 border-2 border-rose-500 text-rose-600 dark:text-rose-300 flex items-center justify-between text-sm">
-          <div className="flex items-center space-x-3">
-            <Camera className="w-5 h-5 shrink-0" />
-            <span>{cameraError}</span>
+        <div className={`w-full max-w-2xl rounded-3xl border-4 p-5 sm:p-6 text-center shadow-lg ${isLight ? 'bg-rose-50 border-rose-500 text-rose-950' : 'bg-rose-950/70 border-rose-500 text-rose-50'}`} role="alert">
+          <Camera className="w-14 h-14 mx-auto text-rose-500" />
+          <p className="mt-3 text-xl sm:text-2xl font-black leading-snug">{cameraError}</p>
+          <div className="mt-4 grid grid-cols-3 gap-2 text-xs sm:text-sm font-black">
+            {[
+              { icon: RefreshCw, label: L('Tap Retry', 'دوبارہ کوشش دبائیں', 'بیا هڅه ووهئ') },
+              { icon: CheckCircle2, label: L('Tap Allow', '"اجازت دیں" دبائیں', '"اجازه ورکړئ" ووهئ') },
+              { icon: Eye, label: L('Look at camera', 'کیمرے کو دیکھیں', 'کامرې ته وګورئ') },
+            ].map((step, i) => (
+              <div key={step.label} className={`flex flex-col items-center gap-1.5 py-3 px-1 rounded-2xl border ${isLight ? 'bg-white border-rose-200' : 'bg-slate-900 border-rose-800'}`}>
+                <span className="w-6 h-6 rounded-full bg-rose-600 text-white flex items-center justify-center text-xs font-black">{i + 1}</span>
+                <step.icon className="w-7 h-7" />
+                <span>{step.label}</span>
+              </div>
+            ))}
           </div>
           <button
             onClick={startCamera}
-            className="px-3 py-1.5 rounded-xl bg-rose-600 text-white font-bold text-xs cursor-pointer"
+            className="mt-5 w-full min-h-[64px] px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xl shadow-xl flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
           >
-            {isUrdu ? 'دوبارہ کوشش کریں' : 'Retry'}
+            <RefreshCw className="w-7 h-7" />
+            <span>{L('Retry', 'دوبارہ کوشش کریں', 'بیا هڅه وکړئ')}</span>
           </button>
         </div>
       )}
+
+      {/* Fast recovery: lighting hint + switch camera */}
+      {!cameraError && status === 'position_face' && (
+        <div className="w-full max-w-2xl flex items-center justify-between gap-2">
+          <p className={`text-sm font-bold ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
+            {L('Face the light — avoid a bright window behind you.', 'روشنی کی طرف رخ کریں — پیچھے تیز کھڑکی نہ ہو۔', 'رڼا ته مخ کړئ — شاته روښانه کړکۍ مه لرئ۔')}
+          </p>
+          <button type="button" onClick={() => setFacingMode((f) => (f === 'user' ? 'environment' : 'user'))}
+            className="shrink-0 min-h-[44px] px-4 rounded-xl bg-slate-700 hover:bg-slate-600 text-white font-black text-sm cursor-pointer active:scale-95">
+            {L('Switch camera', 'کیمرہ بدلیں', 'کامره بدله کړئ')}
+          </button>
+        </div>
+      )}
+
+      {/* Simple face instruction — big picture, big words, green/red.
+          Head-turn is an OPTIONAL bonus chip only: ignoring it can
+          never block or fail the voter. */}
+      {status === 'position_face' && !cameraError && (() => {
+        const instruction = !facePresent
+          ? L('Look at the camera', 'کیمرے کو دیکھیں', 'کامرې ته وګورئ')
+          : livenessReady
+          ? L('Good! Checking…', 'بہت خوب! تصدیق ہو رہی ہے…', 'ښه! تایید روان دی…')
+          : L('Blink your eyes', 'پلک جھپکائیں', 'سترګې وپړکوئ');
+        const good = facePresent && livenessReady;
+        return (
+          <div
+            className={`w-full max-w-2xl rounded-3xl border-4 p-4 sm:p-5 shadow-md ${
+              good
+                ? isLight ? 'bg-emerald-50 border-emerald-500' : 'bg-emerald-950/70 border-emerald-500'
+                : facePresent
+                ? isLight ? 'bg-amber-50 border-amber-400' : 'bg-amber-950/60 border-amber-500'
+                : isLight ? 'bg-rose-50 border-rose-400' : 'bg-rose-950/60 border-rose-500'
+            }`}
+            role="status"
+            aria-live="polite"
+          >
+            <div className="flex items-center gap-3 sm:gap-4">
+              <span className={`shrink-0 w-14 h-14 sm:w-16 sm:h-16 rounded-3xl text-white flex items-center justify-center shadow-lg ${good ? 'bg-emerald-600' : facePresent ? 'bg-amber-500' : 'bg-rose-600'}`}>
+                {good ? <CheckCircle2 className="w-9 h-9" /> : facePresent ? <Eye className="w-9 h-9" /> : <Camera className="w-9 h-9" />}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className={`text-2xl sm:text-3xl font-black leading-tight ${isLight ? 'text-slate-900' : 'text-white'}`}>
+                  {instruction}
+                </div>
+                <div className={`text-sm sm:text-base font-bold ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
+                  {L('Keep your face in the oval', 'چہرہ دائرے کے اندر رکھیں', 'مخ په بیضوي کې ونیسئ')}
+                  {isPashto ? ' · پښتو (partial)' : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                id="checkin-listen-btn"
+                onClick={() =>
+                  speakKioskPrompt(
+                    `${instruction}. ${L('Keep your face in the oval.', 'چہرہ دائرے کے اندر رکھیں۔', 'مخ په بیضوي کې ونیسئ۔')}`,
+                    lang
+                  )
+                }
+                className="shrink-0 flex flex-col items-center gap-0.5 min-h-[56px] min-w-[64px] px-3 py-2 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black text-sm cursor-pointer active:scale-95 shadow-md"
+              >
+                <Volume2 className="w-7 h-7" />
+                <span>{L('Listen', 'سنیں', 'واورئ')}</span>
+              </button>
+            </div>
+
+            {/* Optional bonus — non-blocking, no fail state */}
+            <div
+              className={`mt-3 flex items-center justify-center gap-2 py-2 px-3 rounded-xl border text-sm sm:text-base font-black ${
+                bonusDone
+                  ? 'bg-emerald-600 border-emerald-500 text-white'
+                  : isLight ? 'bg-white/70 border-slate-300 text-slate-600' : 'bg-slate-900/70 border-slate-600 text-slate-300'
+              }`}
+            >
+              {bonusDone ? (
+                <CheckCircle2 className="w-5 h-5 shrink-0" />
+              ) : bonusDirection === 'left' ? (
+                <ArrowLeft className="w-5 h-5 shrink-0" />
+              ) : (
+                <ArrowRight className="w-5 h-5 shrink-0" />
+              )}
+              <span>
+                {bonusDone
+                  ? L('Bonus done!', 'بونس مکمل!', 'بونس وشو!')
+                  : bonusDirection === 'left'
+                  ? L('Bonus (optional): turn head LEFT', 'بونس (اختیاری): سر بائیں گھمائیں', 'بونس (اختیاري): سر کیڼې خوا ته واړوئ')
+                  : L('Bonus (optional): turn head RIGHT', 'بونس (اختیاری): سر دائیں گھمائیں', 'بونس (اختیاري): سر ښي خوا ته واړوئ')}
+              </span>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Central Video Viewport */}
       <div className="relative w-full max-w-2xl aspect-[4/3] bg-slate-950 rounded-3xl overflow-hidden border-4 border-blue-600 shadow-2xl flex items-center justify-center">
@@ -695,17 +854,6 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
           </div>
         )}
 
-        {/* Spoof Movement Reminder */}
-        {facePresent && spoofWarning && (
-          <div className="absolute top-4 inset-x-4 z-30 p-3 rounded-2xl bg-rose-950/90 border border-rose-500 text-white text-center flex items-center justify-center space-x-2">
-            <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0" />
-            <span className="text-xs sm:text-sm font-semibold">
-              {isUrdu
-                ? 'برائے مہربانی عام انداز میں پلک جھپکائیں یا سر ہلائیں'
-                : 'Please blink naturally or tilt your head'}
-            </span>
-          </div>
-        )}
       </div>
 
       {/* Primary Action Button Below Viewport */}
@@ -714,7 +862,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
           id="verify-face-btn"
           onClick={handleVerify}
           disabled={isLivenessActive || status === 'matching' || !facePresent}
-          className={`w-full py-4 px-6 rounded-2xl font-black text-base sm:text-lg flex items-center justify-center space-x-3 shadow-xl transition-all cursor-pointer ${
+          className={`w-full min-h-[68px] py-4 px-6 rounded-2xl font-black text-xl sm:text-2xl flex items-center justify-center space-x-3 shadow-xl transition-all cursor-pointer ${
             isLivenessActive || status === 'matching'
               ? 'bg-blue-600 text-white cursor-wait opacity-90'
               : !facePresent
@@ -731,8 +879,8 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
             </>
           ) : (
             <>
-              <ShieldCheck className="w-6 h-6" />
-              <span>{isUrdu ? 'شناخت کی تصدیق کریں' : 'Verify & Proceed'}</span>
+              <ShieldCheck className="w-7 h-7" />
+              <span>{L('Verify & Proceed', 'شناخت کی تصدیق کریں', 'تایید کړئ او پرمخ لاړ شئ')}</span>
             </>
           )}
         </button>
@@ -808,7 +956,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
             </div>
 
             <h2 className="text-xl sm:text-2xl font-black font-display text-rose-600 dark:text-rose-400">
-              {isUrdu ? 'ووٹ پہلے ہی ڈالا جا چکا ہے' : 'Already Voted'}
+              {L('You already voted', 'آپ ووٹ ڈال چکے ہیں', 'تاسو رایه ورکړې ده')}
             </h2>
 
             <div className="text-xl font-bold my-3">{matchedVoter.name}</div>
@@ -843,27 +991,27 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
             </div>
 
             <h2 className="text-xl sm:text-2xl font-black font-display text-amber-600 dark:text-amber-400">
-              {isUrdu ? 'ووٹر لسٹ میں موجود نہیں' : 'Voter Not Registered'}
+              {L('Your name is not in the list', 'آپ کا نام فہرست میں نہیں ہے', 'ستاسو نوم په لیست کې نشته')}
             </h2>
 
+            <p className="text-base sm:text-lg font-bold opacity-80 mt-2">
+              {L('Register first. Then vote.', 'پہلے رجسٹر کریں۔ پھر ووٹ ڈالیں۔', 'لومړی ثبت کړئ۔ بیا رایه ورکړئ۔')}
+            </p>
             <div className="mt-6 flex flex-col space-y-3">
               <button
                 onClick={onGoToEnroll}
-                className="w-full py-3.5 px-6 rounded-2xl bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white font-black text-sm sm:text-base shadow-lg flex items-center justify-center space-x-2 transition cursor-pointer"
+                className="w-full min-h-[64px] py-4 px-6 rounded-2xl bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white font-black text-lg sm:text-xl shadow-lg flex items-center justify-center space-x-2 transition cursor-pointer"
               >
-                <UserPlus className="w-5 h-5" />
-                <span>{isUrdu ? 'نیا ووٹر رجسٹر کریں' : 'Register New Voter'}</span>
+                <UserPlus className="w-7 h-7" />
+                <span>{L('Register New Voter', 'نیا ووٹر رجسٹر کریں', 'نوی رایه ورکوونکی ثبت کړئ')}</span>
               </button>
 
               <button
                 onClick={handleReset}
-                className={`py-2.5 rounded-2xl font-bold text-xs sm:text-sm border transition cursor-pointer ${
-                  isLight
-                    ? 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
-                    : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-                }`}
+                className="w-full min-h-[60px] py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-lg shadow-lg flex items-center justify-center gap-2 transition cursor-pointer"
               >
-                {isUrdu ? 'دوبارہ کوشش کریں' : 'Try Again'}
+                <RefreshCw className="w-6 h-6" />
+                <span>{L('Retry', 'دوبارہ کوشش کریں', 'بیا هڅه وکړئ')}</span>
               </button>
             </div>
           </div>
@@ -914,21 +1062,27 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
         </div>
       )}
 
-      {/* 6. LIVENESS FAILED MODAL */}
+      {/* 6. FACE NOT CLEAR — simple words, big Retry */}
       {status === 'liveness_failed' && (
         <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fade-in">
           <div className={`w-full max-w-md rounded-3xl p-6 sm:p-8 border-4 text-center shadow-2xl ${isLight ? 'bg-white border-rose-500 text-slate-900' : 'bg-slate-900 border-rose-500 text-white'}`}>
-            <h2 className="text-xl sm:text-2xl font-black font-display text-rose-600 dark:text-rose-400">
-              {isUrdu ? 'زندہ ہونے کی تصدیق ناکام' : 'Liveness Check Failed'}
+            <div className="w-20 h-20 mx-auto mb-4 rounded-full bg-rose-100 dark:bg-rose-950 border-2 border-rose-500 flex items-center justify-center text-rose-600 dark:text-rose-400">
+              <Eye className="w-11 h-11" />
+            </div>
+            <h2 className="text-2xl sm:text-3xl font-black font-display text-rose-600 dark:text-rose-400">
+              {L('Face not clear', 'چہرہ واضح نہیں ہے', 'مخ روښانه نه دی')}
             </h2>
-            <p className="text-sm opacity-80 mt-3">
-              {isUrdu
-                ? 'برائے مہربانی براہِ راست کیمرے کے سامنے آئیں، پلک جھپکائیں یا سر ہلائیں۔ تصویر یا اسکرین سے تصدیق نہیں ہوگی۔'
-                : 'Please face the camera in person and blink or move your head naturally. A photo or screen cannot verify.'}
+            <p className="text-lg sm:text-xl font-bold mt-3 leading-relaxed">
+              {L(
+                'Blink your eyes. Move your head a little.',
+                'پلک جھپکائیں۔ سر تھوڑا ہلائیں۔',
+                'سترګې وپړکوئ۔ سر لږ وخوځوئ۔'
+              )}
             </p>
             <div className="mt-6">
-              <button onClick={handleReset} className="w-full py-3.5 px-6 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-black text-sm sm:text-base shadow-lg transition cursor-pointer">
-                {isUrdu ? 'دوبارہ کوشش کریں' : 'Try Again'}
+              <button onClick={handleReset} className="w-full min-h-[68px] py-4 px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xl sm:text-2xl shadow-xl flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.98]">
+                <RefreshCw className="w-7 h-7" />
+                <span>{L('Retry', 'دوبارہ کوشش کریں', 'بیا هڅه وکړئ')}</span>
               </button>
             </div>
           </div>

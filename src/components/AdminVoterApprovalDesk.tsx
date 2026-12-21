@@ -373,7 +373,7 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
                   <div className="flex items-center space-x-1.5 text-[10px] font-bold">
                     <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-700/60 flex items-center space-x-1">
                       <ShieldCheck className="w-3 h-3" />
-                      <span>{isUrdu ? 'افسر نے نادرا تصدیق شدہ نشان زد کیا' : 'OFFICER-MARKED NADRA VERIFIED'}</span>
+                      <span>{isUrdu ? 'افسر نے شناختی کارڈ جسمانی طور پر دیکھا (نادرا تصدیق نہیں)' : 'OFFICER PHYSICALLY CHECKED CNIC (NOT NADRA-VERIFIED)'}</span>
                     </span>
                   </div>
                   )}

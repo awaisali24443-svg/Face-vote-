@@ -28,6 +28,7 @@ import { cyberSound } from '../services/soundEffects';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
 import { adminHeaders, setAdminPin, clearAdminPin } from '../services/adminAuth';
+import { encryptBackup, decryptBackup, isEncryptedBackup, EncryptedBackupEnvelope } from '../services/backupCrypto';
 import { isDeviceMode } from '../services/deviceMode';
 
 export type AdminTab = 'enrollment' | 'approvals' | 'candidates' | 'audit';
@@ -63,6 +64,163 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
   // Vector Matrix modal for inspecting enrolled voters
   const [inspectedVoter, setInspectedVoter] = useState<{ name: string; embedding?: number[] } | null>(null);
 
+  // --- v1.6 security panel state ---
+  const [securityStatus, setSecurityStatus] = useState<{
+    defaultPinInUse?: boolean;
+    resultsEmbargo?: boolean;
+    stationId?: string;
+  } | null>(null);
+  const [auditEntries, setAuditEntries] = useState<
+    { id?: number | string; ts?: string | number; action?: string; detail?: unknown }[]
+  >([]);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [auditLoading, setAuditLoading] = useState<boolean>(false);
+  const [syncConflicts, setSyncConflicts] = useState<unknown[]>([]);
+  const [syncAccepted, setSyncAccepted] = useState<unknown>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [embargoSaving, setEmbargoSaving] = useState<boolean>(false);
+  const [embargoMessage, setEmbargoMessage] = useState<string | null>(null);
+
+  const [currentPinInput, setCurrentPinInput] = useState<string>('');
+  const [newPinInput, setNewPinInput] = useState<string>('');
+  const [confirmPinInput, setConfirmPinInput] = useState<string>('');
+  const [pinChangeMessage, setPinChangeMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [pinChanging, setPinChanging] = useState<boolean>(false);
+
+  const [showEncryptedBackup, setShowEncryptedBackup] = useState<boolean>(false);
+  const [backupPassword, setBackupPassword] = useState<string>('');
+  const [backupPasswordConfirm, setBackupPasswordConfirm] = useState<string>('');
+  const [backupMessage, setBackupMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [backupWarning, setBackupWarning] = useState<string | null>(null);
+  const [pendingEncryptedImport, setPendingEncryptedImport] = useState<{
+    fileName: string;
+    envelope: EncryptedBackupEnvelope;
+  } | null>(null);
+  const [importPassword, setImportPassword] = useState<string>('');
+  const [importDecrypting, setImportDecrypting] = useState<boolean>(false);
+
+  const fetchSecurityStatus = async () => {
+    try {
+      const res = await fetch('/api/admin/security-status', { headers: { ...adminHeaders() } });
+      if (!res.ok) throw new Error('security-status unavailable');
+      const data = await res.json();
+      setSecurityStatus({
+        defaultPinInUse: !!data.defaultPinInUse,
+        resultsEmbargo: !!data.resultsEmbargo,
+        stationId: data.stationId != null ? String(data.stationId) : undefined,
+      });
+    } catch {
+      // Older backend: no banner, embargo defaults off, panel still usable.
+      setSecurityStatus((prev) => prev ?? { defaultPinInUse: false, resultsEmbargo: false });
+    }
+  };
+
+  const fetchAuditLog = async () => {
+    setAuditLoading(true);
+    try {
+      const res = await fetch('/api/admin/audit-log', { headers: { ...adminHeaders() } });
+      if (!res.ok) throw new Error('Audit log unavailable on this backend yet.');
+      const data = await res.json();
+      setAuditEntries(Array.isArray(data.entries) ? data.entries : []);
+      setAuditError(null);
+    } catch (err: any) {
+      setAuditError(err.message || 'Audit log unavailable.');
+    } finally {
+      setAuditLoading(false);
+    }
+  };
+
+  const fetchSyncConflicts = async () => {
+    try {
+      const res = await fetch('/api/admin/sync-conflicts', { headers: { ...adminHeaders() } });
+      if (!res.ok) throw new Error('Sync conflicts unavailable on this backend yet.');
+      const data = await res.json();
+      setSyncConflicts(Array.isArray(data.conflicts) ? data.conflicts : []);
+      setSyncAccepted(data.accepted ?? null);
+      setSyncError(null);
+    } catch (err: any) {
+      setSyncError(err.message || 'Sync conflicts unavailable.');
+    }
+  };
+
+  const fetchSecurityPanel = () => {
+    fetchSecurityStatus();
+    fetchAuditLog();
+    fetchSyncConflicts();
+  };
+
+  const handleChangePin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const currentPin = currentPinInput.trim();
+    const newPin = newPinInput.trim();
+    if (!/^\d{4,8}$/.test(newPin)) {
+      setPinChangeMessage({ ok: false, text: 'New PIN must be 4–8 digits.' });
+      return;
+    }
+    if (newPin !== confirmPinInput.trim()) {
+      setPinChangeMessage({ ok: false, text: 'New PIN and confirmation do not match.' });
+      return;
+    }
+    if (newPin === currentPin) {
+      setPinChangeMessage({ ok: false, text: 'New PIN must be different from the current PIN.' });
+      return;
+    }
+    setPinChanging(true);
+    setPinChangeMessage(null);
+    try {
+      const res = await fetch('/api/admin/change-pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-admin-pin': currentPin },
+        body: JSON.stringify({ currentPin, newPin }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || data.message || 'PIN change failed. Check the current PIN.');
+      // Keep this unlocked session working (incl. reset between judges).
+      setAdminPin(newPin);
+      setCurrentPinInput('');
+      setNewPinInput('');
+      setConfirmPinInput('');
+      setPinChangeMessage({ ok: true, text: 'Officer PIN changed. Use the new PIN from now on.' });
+      cyberSound.playAccessGranted();
+      fetchSecurityStatus();
+      fetchAuditLog();
+    } catch (err: any) {
+      cyberSound.playSecurityAlarm();
+      setPinChangeMessage({ ok: false, text: err.message || 'PIN change failed.' });
+    } finally {
+      setPinChanging(false);
+    }
+  };
+
+  const handleToggleEmbargo = async (embargo: boolean) => {
+    setEmbargoSaving(true);
+    setEmbargoMessage(null);
+    try {
+      const res = await fetch('/api/admin/results-embargo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+        body: JSON.stringify({ embargo }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || data.message || 'Could not change results embargo.');
+      const applied =
+        typeof data.resultsEmbargo === 'boolean' ? data.resultsEmbargo
+        : typeof data.embargo === 'boolean' ? data.embargo
+        : embargo;
+      setSecurityStatus((prev) => ({ ...(prev || {}), resultsEmbargo: applied }));
+      setEmbargoMessage(
+        applied
+          ? 'Results embargo ON — public results now hide all counts.'
+          : 'Results embargo OFF — public results show counts again.'
+      );
+      fetchAuditLog();
+    } catch (err: any) {
+      setEmbargoMessage(err.message || 'Could not change results embargo.');
+    } finally {
+      setEmbargoSaving(false);
+    }
+  };
+
   const fetchStats = async () => {
     try {
       setError(null);
@@ -84,6 +242,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
   useEffect(() => {
     if (isLocked) return; // stats are officer-only; don't poll while locked
     fetchStats();
+    fetchSecurityPanel();
     const interval = setInterval(fetchStats, 4000);
     return () => clearInterval(interval);
   }, [isLocked]);
@@ -153,52 +312,165 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
     }
   };
 
-  const handleExportBackup = async () => {
-    cyberSound.playClick();
+  const downloadJsonFile = (value: unknown, filename: string) => {
+    const blob = new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const postBackupExportAuditNote = async () => {
     try {
-      const res = await fetch('/api/admin/export', { headers: { ...adminHeaders() } });
-      if (!res.ok) throw new Error('Export failed');
-      const data = await res.json();
-      const blob = new Blob([JSON.stringify(data.backup, null, 2)], {
-        type: 'application/json',
+      await fetch('/api/admin/audit-note', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+        body: JSON.stringify({ action: 'backup_export' }),
       });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `facevote-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      cyberSound.playAccessGranted();
-    } catch (err: any) {
-      cyberSound.playSecurityAlarm();
-      alert('Backup failed: ' + err.message);
+      fetchAuditLog();
+    } catch {
+      // The backup file is already downloaded; an audit-note failure must
+      // not turn a successful export into a reported failure.
     }
   };
 
-  const handleImportBackup = async (file: File) => {
+  const fetchBackupData = async () => {
+    const res = await fetch('/api/admin/export', { headers: { ...adminHeaders() } });
+    if (!res.ok) throw new Error('Export failed');
+    const data = await res.json();
+    return data.backup ?? data;
+  };
+
+  // Optional export: password-encrypted (AES-GCM + PBKDF2, see backupCrypto).
+  // Plain one-tap export below stays the default (demo easy).
+  const handleExportEncryptedBackup = async () => {
+    cyberSound.playClick();
+    setBackupMessage(null);
+    if (backupPassword.length < 6) {
+      setBackupMessage({ ok: false, text: 'Backup password must be at least 6 characters.' });
+      return;
+    }
+    if (backupPasswordConfirm && backupPasswordConfirm !== backupPassword) {
+      setBackupMessage({ ok: false, text: 'Backup password and confirmation do not match.' });
+      return;
+    }
+    try {
+      const backup = await fetchBackupData();
+      const envelope = await encryptBackup(backup, backupPassword);
+      downloadJsonFile(
+        envelope,
+        `facevote-backup-encrypted-${new Date().toISOString().slice(0, 10)}.json`
+      );
+      setBackupPassword('');
+      setBackupPasswordConfirm('');
+      setBackupMessage({
+        ok: true,
+        text: 'Encrypted backup downloaded. Keep the password safe — it cannot be recovered.',
+      });
+      cyberSound.playAccessGranted();
+      await postBackupExportAuditNote();
+    } catch (err: any) {
+      cyberSound.playSecurityAlarm();
+      setBackupMessage({ ok: false, text: 'Backup failed: ' + (err.message || 'unknown error') });
+    }
+  };
+
+  // Plain export is the one-tap default (expo demo path — no password,
+  // no confirmation). Encrypted export below is optional extra safety.
+  const handleExportPlainBackup = async () => {
+    cyberSound.playClick();
+    setBackupMessage(null);
+    try {
+      const backup = await fetchBackupData();
+      downloadJsonFile(backup, `facevote-backup-${new Date().toISOString().slice(0, 10)}.json`);
+      setBackupMessage({ ok: true, text: 'Backup downloaded. Keep this file safe.' });
+      cyberSound.playAccessGranted();
+      await postBackupExportAuditNote();
+    } catch (err: any) {
+      cyberSound.playSecurityAlarm();
+      setBackupMessage({ ok: false, text: 'Backup failed. Tap Download Backup to try again.' });
+    }
+  };
+
+  const doImportBackup = async (backup: unknown, alreadyConfirmed = false) => {
     if (
+      !alreadyConfirmed &&
       !window.confirm(
         isUrdu
           ? 'بیک اپ بحال کرنے سے اس ڈیوائس کا موجودہ تمام ڈیٹا تبدیل ہو جائے گا۔ جاری رکھیں؟'
           : 'Restoring a backup REPLACES all data on this device. Continue?'
       )
     )
-      return;
+      return false;
+    const res = await fetch('/api/admin/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+      body: JSON.stringify({ backup }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || data.message || 'Import failed');
+    cyberSound.playAccessGranted();
+    await fetchStats();
+    fetchSecurityPanel();
+    alert(isUrdu ? 'بیک اپ بحال ہو گیا۔' : 'Backup restored on this device.');
+    return true;
+  };
+
+  const handleImportBackup = async (file: File) => {
+    setBackupMessage(null);
     try {
       const text = await file.text();
-      const backup = JSON.parse(text);
-      const res = await fetch('/api/admin/import', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...adminHeaders() },
-        body: JSON.stringify({ backup }),
-      });
-      if (!res.ok) throw new Error('Import failed');
-      cyberSound.playAccessGranted();
-      await fetchStats();
-      alert(isUrdu ? 'بیک اپ بحال ہو گیا۔' : 'Backup restored on this device.');
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw new Error('That file is not valid JSON. Nothing was imported.');
+      }
+      if (isEncryptedBackup(parsed)) {
+        // Ask for the password first; no data is touched until decryption
+        // succeeds and the officer confirms the restore.
+        setPendingEncryptedImport({ fileName: file.name, envelope: parsed });
+        setImportPassword('');
+        setBackupWarning(null);
+        return;
+      }
+      // Legacy plain backup: allowed, but never silently.
+      setBackupWarning(
+        'This backup file has no password lock. Only use it if you trust where it came from.'
+      );
+      if (
+        !window.confirm(
+          'Restore this backup? It will replace all data on this device.'
+        )
+      )
+        return;
+      await doImportBackup(parsed, true);
     } catch (err: any) {
       cyberSound.playSecurityAlarm();
-      alert('Restore failed: ' + err.message);
+      setBackupMessage({ ok: false, text: 'Restore failed: ' + (err.message || 'unknown error') });
+    }
+  };
+
+  const handleDecryptPendingImport = async () => {
+    if (!pendingEncryptedImport) return;
+    setImportDecrypting(true);
+    setBackupMessage(null);
+    try {
+      const backup = await decryptBackup(pendingEncryptedImport.envelope, importPassword);
+      const restored = await doImportBackup(backup);
+      if (restored) {
+        setPendingEncryptedImport(null);
+        setImportPassword('');
+      }
+    } catch (err: any) {
+      // Wrong password / damaged file: clear error, existing data untouched,
+      // keep the pending file so the officer can retry the password.
+      cyberSound.playSecurityAlarm();
+      setBackupMessage({ ok: false, text: err.message || 'Could not decrypt this backup.' });
+    } finally {
+      setImportDecrypting(false);
     }
   };
 
@@ -371,6 +643,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
             onClick={() => {
               cyberSound.playClick();
               fetchStats();
+              fetchSecurityPanel();
             }}
             className={`px-4 min-h-[44px] rounded-xl border font-bold text-xs flex items-center space-x-2 transition cursor-pointer shadow-md ${
               isLight
@@ -441,8 +714,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
               </div>
               <p className={`text-xs mt-0.5 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
                 {isUrdu
-                  ? 'نادرا تصدیق، کیمرہ اسکین یا تصویر اپلوڈ کے ذریعے 128-D بائیو میٹرک ویکٹر محفوظ کیا جاتا ہے۔'
-                  : 'Presiding Officer Console: Registers eligible voter identity, captures 128-D neural vector, and enforces anti-duplicate screening.'}
+                  ? 'لائیو کیمرہ اسکین کے ذریعے 128-D بائیو میٹرک ویکٹر محفوظ کیا جاتا ہے۔'
+                  : 'Presiding Officer Console: Registers eligible voter identity from a live camera face (photo upload fallback for the officer), captures the 128-D vector, and enforces anti-duplicate screening.'}
               </p>
             </div>
             {onGoToKiosk && (
@@ -492,6 +765,126 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
       {/* ============================================================ */}
       {activeSubTab === 'audit' && (
         <div className="space-y-6">
+          {/* SECURITY PANEL: PIN, EMBARGO, STATION, AUDIT LOG, SYNC */}
+          <div className={`p-6 rounded-2xl border shadow-xl space-y-5 ${isLight ? 'bg-white border-slate-300' : 'bg-slate-900/90 border-cyan-900/60'}`}>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <h2 className={`text-lg font-bold tracking-wide uppercase font-display ${isLight ? 'text-slate-900' : 'text-white'}`}>
+                Security
+              </h2>
+              <span className={`text-xs font-mono font-bold px-3 py-1.5 rounded-lg border ${isLight ? 'bg-slate-50 border-slate-300 text-slate-800' : 'bg-slate-950 border-slate-700 text-cyan-300'}`}>
+                Station ID: {securityStatus?.stationId || '—'}
+              </span>
+            </div>
+            {securityStatus?.defaultPinInUse && (
+              <div role="alert" className="px-3 py-2 rounded-lg bg-amber-100 border border-amber-500 text-amber-950 dark:bg-amber-950 dark:text-amber-100 text-xs font-bold">
+                ⚠ Default officer PIN is still in use — change it below.
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              {/* Change officer PIN */}
+              <form onSubmit={handleChangePin} className={`p-4 rounded-xl border space-y-3 ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-slate-950 border-slate-800'}`}>
+                <h3 className={`font-bold text-sm uppercase tracking-wider ${isLight ? 'text-slate-900' : 'text-white'}`}>Change Officer PIN</h3>
+                <input type="password" inputMode="numeric" autoComplete="current-password" placeholder="Current PIN" value={currentPinInput} onChange={(e) => setCurrentPinInput(e.target.value)} className={`w-full px-3 py-2.5 rounded-lg border text-sm ${isLight ? 'bg-white border-slate-300 text-slate-900' : 'bg-slate-900 border-slate-700 text-white'}`} />
+                <input type="password" inputMode="numeric" autoComplete="new-password" placeholder="New PIN (4–8 digits)" value={newPinInput} onChange={(e) => setNewPinInput(e.target.value)} className={`w-full px-3 py-2.5 rounded-lg border text-sm ${isLight ? 'bg-white border-slate-300 text-slate-900' : 'bg-slate-900 border-slate-700 text-white'}`} />
+                <input type="password" inputMode="numeric" autoComplete="new-password" placeholder="Confirm new PIN" value={confirmPinInput} onChange={(e) => setConfirmPinInput(e.target.value)} className={`w-full px-3 py-2.5 rounded-lg border text-sm ${isLight ? 'bg-white border-slate-300 text-slate-900' : 'bg-slate-900 border-slate-700 text-white'}`} />
+                {pinChangeMessage && (
+                  <div role="status" className={`text-xs font-bold ${pinChangeMessage.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>{pinChangeMessage.text}</div>
+                )}
+                <button type="submit" disabled={pinChanging} className="w-full min-h-[44px] py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-bold text-xs uppercase tracking-wider cursor-pointer">
+                  {pinChanging ? 'Changing…' : 'Change PIN'}
+                </button>
+              </form>
+
+              {/* Results embargo */}
+              <div className={`p-4 rounded-xl border space-y-3 ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-slate-950 border-slate-800'}`}>
+                <h3 className={`font-bold text-sm uppercase tracking-wider ${isLight ? 'text-slate-900' : 'text-white'}`}>Results Embargo</h3>
+                <p className={`text-xs leading-relaxed ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
+                  When ON, the public results page hides all vote counts until the officer releases them. Default: OFF.
+                </p>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={!!securityStatus?.resultsEmbargo}
+                  disabled={embargoSaving}
+                  onClick={() => handleToggleEmbargo(!securityStatus?.resultsEmbargo)}
+                  className={`w-full min-h-[48px] px-4 rounded-xl border font-black text-sm flex items-center justify-between cursor-pointer disabled:opacity-60 ${securityStatus?.resultsEmbargo ? 'bg-amber-500 border-amber-600 text-white' : isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-slate-900 border-slate-700 text-slate-200'}`}
+                >
+                  <span>Results embargo</span>
+                  <span>{embargoSaving ? 'Saving…' : securityStatus?.resultsEmbargo ? 'ON' : 'OFF'}</span>
+                </button>
+                {embargoMessage && <div role="status" className={`text-xs font-bold ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>{embargoMessage}</div>}
+              </div>
+            </div>
+
+            {/* Audit log */}
+            <div className={`p-4 rounded-xl border space-y-3 ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-slate-950 border-slate-800'}`}>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className={`font-bold text-sm uppercase tracking-wider ${isLight ? 'text-slate-900' : 'text-white'}`}>Audit Log</h3>
+                <button type="button" onClick={fetchAuditLog} disabled={auditLoading} className={`px-3 min-h-[40px] rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-slate-900 border-slate-700 text-cyan-300'}`}>
+                  <RefreshCw className={`w-3.5 h-3.5 ${auditLoading ? 'animate-spin' : ''}`} /> Refresh
+                </button>
+              </div>
+              {auditError ? (
+                <p className="text-xs font-bold text-amber-600 dark:text-amber-400">{auditError}</p>
+              ) : auditEntries.length === 0 ? (
+                <p className={`text-xs ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>No audit entries yet.</p>
+              ) : (
+                <ul className="max-h-64 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+                  {auditEntries.map((entry, idx) => {
+                    const when = entry.ts != null ? new Date(entry.ts) : null;
+                    const whenText = when && !Number.isNaN(when.getTime()) ? when.toLocaleString() : String(entry.ts ?? '');
+                    const detailText = typeof entry.detail === 'string' ? entry.detail : entry.detail != null ? JSON.stringify(entry.detail) : '';
+                    return (
+                      <li key={entry.id ?? idx} className="py-2 flex flex-col sm:flex-row sm:gap-3">
+                        <span className={`font-mono shrink-0 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>{whenText}</span>
+                        <span className={`font-black shrink-0 ${isLight ? 'text-slate-900' : 'text-white'}`}>{entry.action || '—'}</span>
+                        <span className={`break-words ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>{detailText}</span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+
+            {/* Sync conflicts */}
+            <div className={`p-4 rounded-xl border space-y-3 ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-slate-950 border-slate-800'}`}>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className={`font-bold text-sm uppercase tracking-wider ${isLight ? 'text-slate-900' : 'text-white'}`}>Sync Conflicts</h3>
+                <button type="button" onClick={fetchSyncConflicts} className={`px-3 min-h-[40px] rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-slate-900 border-slate-700 text-cyan-300'}`}>
+                  <RefreshCw className="w-3.5 h-3.5" /> Refresh
+                </button>
+              </div>
+              {syncAccepted != null && (
+                <p className={`text-xs font-bold ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
+                  Accepted from other stations: {Array.isArray(syncAccepted) ? syncAccepted.length : String(syncAccepted)}
+                </p>
+              )}
+              {syncError ? (
+                <p className="text-xs font-bold text-amber-600 dark:text-amber-400">{syncError}</p>
+              ) : syncConflicts.length === 0 ? (
+                <p className={`text-xs ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>No sync conflicts — none.</p>
+              ) : (
+                <ul className="max-h-64 overflow-y-auto space-y-2 text-xs">
+                  {syncConflicts.map((conflict, idx) => {
+                    const c = conflict && typeof conflict === 'object' ? (conflict as Record<string, unknown>) : null;
+                    const label = c
+                      ? [c.name, c.cnic, c.voterId ?? c.voter_id, c.stationId ?? c.station_id, c.reason ?? c.detail ?? c.status]
+                          .filter((v) => v != null && v !== '')
+                          .map(String)
+                          .join(' • ') || JSON.stringify(c)
+                      : String(conflict);
+                    return (
+                      <li key={idx} className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 dark:bg-amber-950/60 dark:text-amber-100 break-words font-bold">
+                        {label}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </div>
+
           {/* METRIC STATS CARDS */}
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
             {/* Total Enrolled */}
@@ -596,6 +989,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
                 <h2 className={`text-lg font-bold tracking-wide uppercase font-display ${isLight ? 'text-slate-900' : 'text-white'}`}>
                   {isUrdu ? 'خفیہ اور غیر متبدل انتخابی نتائج کی تقسیم' : 'Anonymous Cryptographic Tally Distribution'}
                 </h2>
+                <p className="text-[11px] font-black uppercase tracking-wider text-amber-600 dark:text-amber-400 mt-1">SPECIMEN — Demo candidates, not an official election</p>
                 <p className={`text-xs mt-0.5 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
                   {isUrdu
                     ? 'خفیہ بیلٹ لیجر • ووٹر کا نام یا تصویر کسی ووٹ سے منسلک نہیں کی جاتی'
@@ -748,18 +1142,62 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
                 </button>
 
                 {isDeviceMode() && (
-                  <>
+                  <div className="space-y-2.5 pt-1">
                     <button
-                      onClick={handleExportBackup}
-                      className={`w-full py-3 px-4 rounded-xl border font-bold text-xs flex items-center justify-center space-x-2 cursor-pointer transition shadow-md ${
+                      onClick={handleExportPlainBackup}
+                      className={`w-full min-h-[56px] py-3 px-4 rounded-xl border font-black text-sm flex items-center justify-center space-x-2 cursor-pointer transition shadow-md ${
                         isLight
-                          ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border-emerald-300'
-                          : 'bg-emerald-950/70 hover:bg-emerald-900/80 text-emerald-200 border-emerald-600/70'
+                          ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-700'
+                          : 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500'
                       }`}
                     >
-                      <Download className="w-4 h-4" />
-                      <span>{isUrdu ? 'ڈیوائس ڈیٹا کا بیک اپ ڈاؤن لوڈ کریں' : 'DOWNLOAD DEVICE BACKUP (ALL DATA)'}</span>
+                      <Download className="w-5 h-5" />
+                      <span>DOWNLOAD BACKUP</span>
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowEncryptedBackup((v) => !v)}
+                      className={`w-full py-2 px-4 rounded-xl border font-bold text-xs cursor-pointer transition ${
+                        isLight
+                          ? 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300'
+                          : 'bg-slate-950 hover:bg-slate-900 text-slate-300 border-slate-700'
+                      }`}
+                    >
+                      {showEncryptedBackup ? 'Hide encrypted backup' : 'Encrypted backup (optional, password)'}
+                    </button>
+
+                    {showEncryptedBackup && (
+                      <div className="space-y-2.5">
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          placeholder="Backup password (min 6 characters)"
+                          value={backupPassword}
+                          onChange={(e) => setBackupPassword(e.target.value)}
+                          className={`w-full px-3 py-2.5 rounded-lg border text-sm ${isLight ? 'bg-white border-slate-300 text-slate-900' : 'bg-slate-900 border-slate-700 text-white'}`}
+                        />
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          placeholder="Confirm backup password (optional)"
+                          value={backupPasswordConfirm}
+                          onChange={(e) => setBackupPasswordConfirm(e.target.value)}
+                          className={`w-full px-3 py-2.5 rounded-lg border text-sm ${isLight ? 'bg-white border-slate-300 text-slate-900' : 'bg-slate-900 border-slate-700 text-white'}`}
+                        />
+                        <button
+                          onClick={handleExportEncryptedBackup}
+                          className={`w-full py-3 px-4 rounded-xl border font-bold text-xs flex items-center justify-center space-x-2 cursor-pointer transition ${
+                            isLight
+                              ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border-emerald-300'
+                              : 'bg-emerald-950/70 hover:bg-emerald-900/80 text-emerald-200 border-emerald-600/70'
+                          }`}
+                        >
+                          <Download className="w-4 h-4" />
+                          <span>DOWNLOAD ENCRYPTED BACKUP</span>
+                        </button>
+                      </div>
+                    )}
 
                     <label
                       className={`w-full py-3 px-4 rounded-xl border font-bold text-xs flex items-center justify-center space-x-2 cursor-pointer transition shadow-md ${
@@ -781,7 +1219,53 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
                         }}
                       />
                     </label>
-                  </>
+
+                    {pendingEncryptedImport && (
+                      <div className={`p-3 rounded-xl border space-y-2 ${isLight ? 'bg-blue-50 border-blue-300' : 'bg-blue-950/60 border-blue-700'}`}>
+                        <div className={`text-xs font-bold break-words ${isLight ? 'text-blue-950' : 'text-blue-100'}`}>
+                          Encrypted backup: {pendingEncryptedImport.fileName}
+                        </div>
+                        <div className={`text-[11px] ${isLight ? 'text-blue-900' : 'text-blue-200'}`}>
+                          Enter its password to decrypt. Existing data is not touched until decryption succeeds and you confirm the restore.
+                        </div>
+                        <input
+                          type="password"
+                          autoComplete="current-password"
+                          placeholder="Backup password"
+                          value={importPassword}
+                          onChange={(e) => setImportPassword(e.target.value)}
+                          onKeyDown={(e) => { if (e.key === 'Enter') handleDecryptPendingImport(); }}
+                          className={`w-full px-3 py-2.5 rounded-lg border text-sm ${isLight ? 'bg-white border-slate-300 text-slate-900' : 'bg-slate-900 border-slate-700 text-white'}`}
+                        />
+                        <div className="flex gap-2">
+                          <button
+                            onClick={handleDecryptPendingImport}
+                            disabled={importDecrypting || !importPassword}
+                            className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white font-bold text-xs uppercase tracking-wider cursor-pointer"
+                          >
+                            {importDecrypting ? 'Decrypting…' : 'Decrypt & Restore'}
+                          </button>
+                          <button
+                            onClick={() => { setPendingEncryptedImport(null); setImportPassword(''); }}
+                            className={`px-4 min-h-[44px] rounded-xl border font-bold text-xs cursor-pointer ${isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-slate-900 border-slate-700 text-slate-200'}`}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {backupWarning && (
+                      <div role="alert" className="p-3 rounded-xl bg-amber-100 border border-amber-500 text-amber-950 dark:bg-amber-950 dark:text-amber-100 text-xs font-bold">
+                        {backupWarning}
+                      </div>
+                    )}
+                    {backupMessage && (
+                      <div role="status" className={`text-xs font-bold ${backupMessage.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                        {backupMessage.text}
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
             </div>
