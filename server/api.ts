@@ -1022,9 +1022,9 @@ const handleVoteSubmission = async (req: Request, res: Response) => {
       success: true,
       message: 'Ballot recorded anonymously. The receipt hash is a SHA-256 hash of the ballot record.',
       receiptHash: ballot.receipt_hash,
+      chainHash: ballot.chain_hash,
       ballot: {
         id: ballot.id,
-        choice: ballot.choice,
         cast_at: ballot.cast_at,
       },
     });

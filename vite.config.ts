@@ -73,7 +73,7 @@ export default defineConfig(() => {
           // files. The model shards have no file extension, so `models/*` is
           // required — without it the installed app opened offline but face
           // verification could not load its models.
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,json,bin,jpg,jpeg,webp}', 'models/*'],
+          globPatterns: ['**/*.{js,css,html,ico,svg,json}', 'models/*'], // png/woff2 excluded: Pages snapshot deploy cannot carry binaries; a 404 precache entry fails SW install
           cleanupOutdatedCaches: true,
           navigateFallbackDenylist: [/^\/api\//],
           maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,

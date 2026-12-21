@@ -157,6 +157,7 @@ export type CheckInStatus =
   | 'registration_rejected'
   | 'already_voted'
   | 'not_registered'
+  | 'match_error'
   | 'vote_recorded'
   | 'liveness_failed';
 

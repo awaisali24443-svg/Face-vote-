@@ -106,8 +106,8 @@ export interface Translations {
 const translationsData: Record<Language, Translations> = {
   en: {
     brandTitle: 'ELECTION COMMISSION OF PAKISTAN',
-    brandTag: 'NA-127',
-    pollingStation: 'CONSTITUENCY NA-127 (LAHORE-XI) • POLLING STATION #42',
+    brandTag: 'SPECIMEN',
+    pollingStation: 'SPECIMEN CONSTITUENCY (DEMO) • DEMO POLLING STATION',
     votingKiosk: 'VOTING KIOSK',
     presidingDesk: 'PRESIDING DESK',
     enrollCitizen: 'ENROLL CITIZEN',
@@ -119,7 +119,7 @@ const translationsData: Record<Language, Translations> = {
     kioskSubtitle: 'Anti-Spoofing & Duplicate-Free Sovereign Voting Station',
     kioskInstructions: 'Position your face in front of the optical sensor. Natural micro-movement will verify live human presence and unlock your secret digital ballot paper.',
     startVerification: 'START VOTER VERIFICATION',
-    demoSimulator: 'OFFICIAL VOTER SIMULATOR',
+    demoSimulator: 'VOTER DEMO',
     uploadPhoto: 'UPLOAD PHOTO / CNIC',
     cameraStandby: 'CAMERA SENSOR STANDBY',
     cameraNotice: 'Camera access is required for real-time biometric scanning.',
@@ -146,7 +146,7 @@ const translationsData: Record<Language, Translations> = {
     transferringBallot: 'Opening Official Secret Ballot Paper...',
 
     ballotTitle: 'OFFICIAL SECRET BALLOT PAPER',
-    ballotSubtitle: 'National Assembly Constituency NA-127 (Lahore-XI)',
+    ballotSubtitle: 'National Assembly — Specimen Constituency (Demo)',
     secretNotice: 'Constitutional Ballot Secrecy Enforced: No photo or vote choice is ever linked to your identity.',
     selectCandidatePrompt: 'Tap on your chosen candidate to select, then confirm with the official stamp button below.',
     candidateChoice: 'CANDIDATE',
@@ -173,8 +173,8 @@ const translationsData: Record<Language, Translations> = {
     biometricEnrollment: 'Biometric Enrollment',
 
     form47Title: 'FORM-47 PROVISIONAL CONSOLIDATED STATEMENT OF RESULTS',
-    form47Subtitle: 'Election Commission of Pakistan • Constituency NA-127 (Lahore-XI)',
-    printOfficialForm47: 'PRINT OFFICIAL FORM-47 RESULT SHEET',
+    form47Subtitle: 'Specimen Form-47 — Demo Constituency, not an official election',
+    printOfficialForm47: 'PRINT SPECIMEN FORM-47 RESULT SHEET',
     printVoterSlip: 'PRINT VOTER REGISTRATION SLIP',
     totalRegisteredVoters: 'Total Registered Voters',
     totalVotesPolled: 'Total Votes Polled',
@@ -197,8 +197,8 @@ const translationsData: Record<Language, Translations> = {
   },
   ur: {
     brandTitle: 'الیکشن کمیشن آف پاکستان',
-    brandTag: 'این اے 127',
-    pollingStation: 'حلقہ این اے 127 (لاہور-11) • بائیو میٹرک پولنگ اسٹیشن نمبر 42',
+    brandTag: 'نمونہ',
+    pollingStation: 'نمونہ حلقہ (ڈیمو) • ڈیمو پولنگ اسٹیشن',
     votingKiosk: 'ووٹنگ کیوسک',
     presidingDesk: 'پریذائیڈنگ ڈیسک',
     enrollCitizen: 'ووٹر کا اندراج',
@@ -264,7 +264,7 @@ const translationsData: Record<Language, Translations> = {
     biometricEnrollment: 'بائیو میٹرک اندراج',
 
     form47Title: 'فارم-47 ابتدائی غیر حتمی انتخابی نتیجہ',
-    form47Subtitle: 'الیکشن کمیشن آف پاکستان • قومی اسمبلی حلقہ این اے 127 (لاہور-11)',
+    form47Subtitle: 'نمونہ فارم-47 — ڈیمو حلقہ، سرکاری انتخاب نہیں',
     printOfficialForm47: 'سرکاری فارم-47 رزلٹ شیٹ پرنٹ کریں',
     printVoterSlip: 'سرکاری ووٹر تصدیقی پرچہ پرنٹ کریں',
     totalRegisteredVoters: 'کل رجسٹرڈ ووٹرز',

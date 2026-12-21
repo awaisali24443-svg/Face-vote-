@@ -45,7 +45,7 @@ const fail = (status: number, error: string, extra: any = {}): LocalApiResult =>
 // ---------- defaults (mirroring the server seeds) ----------
 const DEFAULT_CONFIG = {
   title: 'ELECTION COMMISSION OF PAKISTAN // GENERAL ELECTION 2026',
-  subtitle: 'Constituency NA-127 (Lahore-XI) // Biometric Polling Station #42',
+  subtitle: 'Specimen Constituency (Demo) // Biometric Polling Station',
   isBallotLocked: false,
   autoApprove: true,
   resultsEmbargo: false,
@@ -59,11 +59,11 @@ export function clampThreshold(value: number): number {
 }
 
 const DEFAULT_CANDIDATES = [
-  { id: 'cand-1', name: 'Barrister Muhammad Ali Khan', party: 'Pakistan Tehreek-e-Insaf (PTI)', tagline: 'Empowering youth, judicial transparency, anti-corruption reforms, and citizen digital governance.', sign_name: 'Cricket Bat (بلہ)', sign_icon: 'bat', photo_url: '', display_order: 1, base_votes: 0, education: 'LLB (Hons), University of the Punjab', profession: 'Advocate — Barrister-at-Law', age: 47, hometown: 'Lahore, Punjab', experience: 'Former MNA (2018–2023); chaired the Standing Committee on Law & Justice' },
-  { id: 'cand-2', name: 'Mian Tariq Mehmood Sharif', party: 'Pakistan Muslim League - Nawaz (PML-N)', tagline: 'Economic growth corridors, national motorways, power infrastructure, and industrial revitalization.', sign_name: 'Tiger (شیر)', sign_icon: 'tiger', photo_url: '', display_order: 2, base_votes: 0, education: 'MBA, Lahore University of Management Sciences', profession: 'Industrialist / Businessman', age: 55, hometown: 'Lahore, Punjab', experience: 'Two-time MPA; former Provincial Minister for Industries & Trade' },
-  { id: 'cand-3', name: 'Syeda Fatima Zahra Gilani', party: 'Pakistan Peoples Party Parliamentarians (PPPP)', tagline: 'Social security nets, Benazir Income Support, healthcare access for rural communities, and labor rights.', sign_name: 'Arrow (تیر)', sign_icon: 'arrow', photo_url: '', display_order: 3, base_votes: 0, education: 'MBBS, King Edward Medical University', profession: 'Medical Doctor & Social Worker', age: 44, hometown: 'Multan, Punjab', experience: 'Director, Fatima Zahra Welfare Hospital; former Senator' },
-  { id: 'cand-4', name: 'Hafiz Asad Qureshi', party: 'Jamaat-e-Islami (JI)', tagline: 'Honest municipal leadership, clean drinking water filtration, and youth IT training programs.', sign_name: 'Scale of Justice (ترازو)', sign_icon: 'scale', photo_url: '', display_order: 4, base_votes: 0, education: 'MA Islamic Studies, University of Karachi', profession: 'Religious Scholar & Educationist', age: 52, hometown: 'Lahore, Punjab', experience: 'Runs a network of schools and free IT training centres' },
-  { id: 'cand-5', name: 'Mr. Awais Ali', party: 'Independent Candidate (آزاد امیدوار)', tagline: 'Grassroots constituency representation, IT innovation hubs, and community welfare in NA-127.', sign_name: 'Eagle of Iqbal (شاہین)', sign_icon: 'eagle', photo_url: '', display_order: 5, base_votes: 0, education: 'BS Computer Science, GCMS Shabqadar', profession: 'Student & Software Developer', hometown: 'Shabqadar, Khyber Pakhtunkhwa', experience: 'Built the FuelRun expo demo and the WAIS Player app' },
+  { id: 'cand-1', name: 'Barrister Muhammad Ali Khan', party: 'Pakistan Tehreek-e-Insaf (PTI)', tagline: 'Empowering youth, judicial transparency, anti-corruption reforms, and citizen digital governance.', sign_name: 'Cricket Bat (بلہ)', sign_icon: 'bat', photo_url: '', display_order: 1, base_votes: 0, education: 'Demo candidate — invented details for demonstration', profession: 'Demo candidate', hometown: '', experience: '' },
+  { id: 'cand-2', name: 'Mian Tariq Mehmood Sharif', party: 'Pakistan Muslim League - Nawaz (PML-N)', tagline: 'Economic growth corridors, national motorways, power infrastructure, and industrial revitalization.', sign_name: 'Tiger (شیر)', sign_icon: 'tiger', photo_url: '', display_order: 2, base_votes: 0, education: 'Demo candidate — invented details for demonstration', profession: 'Demo candidate', hometown: '', experience: '' },
+  { id: 'cand-3', name: 'Syeda Fatima Zahra Gilani', party: 'Pakistan Peoples Party Parliamentarians (PPPP)', tagline: 'Social security nets, Benazir Income Support, healthcare access for rural communities, and labor rights.', sign_name: 'Arrow (تیر)', sign_icon: 'arrow', photo_url: '', display_order: 3, base_votes: 0, education: 'Demo candidate — invented details for demonstration', profession: 'Demo candidate', hometown: '', experience: '' },
+  { id: 'cand-4', name: 'Hafiz Asad Qureshi', party: 'Jamaat-e-Islami (JI)', tagline: 'Honest municipal leadership, clean drinking water filtration, and youth IT training programs.', sign_name: 'Scale of Justice (ترازو)', sign_icon: 'scale', photo_url: '', display_order: 4, base_votes: 0, education: 'Demo candidate — invented details for demonstration', profession: 'Demo candidate', hometown: '', experience: '' },
+  { id: 'cand-5', name: 'Mr. Awais Ali', party: 'Independent Candidate (آزاد امیدوار)', tagline: 'Student developer from Shabqadar, Khyber Pakhtunkhwa — FaceVote creator (demo candidate).', sign_name: 'Eagle of Iqbal (شاہین)', sign_icon: 'eagle', photo_url: '', display_order: 5, base_votes: 0, education: 'BS Computer Science, GCMS Shabqadar', profession: 'Student & Software Developer', hometown: 'Shabqadar, Khyber Pakhtunkhwa', experience: 'Built the FuelRun expo demo and the WAIS Player app' },
 ];
 
 // ---------- crypto helpers ----------
@@ -1377,7 +1377,8 @@ async function cast(b: any): Promise<LocalApiResult> {
     success: true,
     message: 'Ballot recorded anonymously. The receipt hash is a SHA-256 hash of the ballot record.',
     receiptHash,
-    ballot: { id: ballotId, choice: matched.name, cast_at: castAt },
+    chainHash,
+    ballot: { id: ballotId, cast_at: castAt },
   });
 }
 
@@ -1463,7 +1464,7 @@ async function computePublicResults(): Promise<any> {
   return {
     title: config.title || DEFAULT_CONFIG.title,
     subtitle: config.subtitle || DEFAULT_CONFIG.subtitle,
-    constituency: 'NA-127 (Lahore-XI)',
+    constituency: 'Specimen Constituency (Demo)',
     pollingStation: 'Polling Station #42, Govt. Model High School',
     totalVotesCast: embargoed ? 0 : totalVotesCast,
     totalVotes: embargoed ? 0 : totalVotesCast,
