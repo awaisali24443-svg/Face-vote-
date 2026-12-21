@@ -190,8 +190,8 @@ router.get('/admin/audit-log', async (_req: Request, res: Response) => {
 // browser). Only allowlisted actions can be noted this way.
 router.post('/admin/audit-note', async (req: Request, res: Response) => {
   const action = req.body?.action;
-  if (action !== 'backup_export') {
-    res.status(400).json({ error: "action must be 'backup_export'" });
+  if (!['backup_export', 'demo_mode', 'mode_switch'].includes(action)) {
+    res.status(400).json({ error: 'action not allowed' });
     return;
   }
   try {
@@ -201,7 +201,8 @@ router.post('/admin/audit-note', async (req: Request, res: Response) => {
     const last = entries[0];
     const justLogged =
       last && last.action === 'backup_export' && Date.now() - Date.parse(last.ts) < 15000;
-    if (!justLogged) await addAuditLog('backup_export', 'Backup exported by officer (client-side)');
+    if (action !== 'backup_export') await addAuditLog(action, action === 'demo_mode' ? 'Demo mode toggled by officer' : 'App mode switched by officer');
+    else if (!justLogged) await addAuditLog('backup_export', 'Backup exported by officer (client-side)');
     res.json({ success: true });
   } catch {
     res.status(500).json({ error: 'Failed to record audit note' });
