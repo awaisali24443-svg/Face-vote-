@@ -80,6 +80,8 @@ export interface PublicElectionResults {
   constituency: string;
   pollingStation: string;
   totalVotesCast: number;
+  totalVotes: number;
+  embargoed: boolean;
   totalRegistered: number;
   turnoutPercentage: number;
   /** Ballots whose choice matches no candidate on the ballot paper (orphans). */
@@ -102,6 +104,27 @@ export interface ElectionConfig {
   isBallotLocked: boolean;
   autoApprove: boolean;
   adminPin: string;
+  resultsEmbargo: boolean;
+  stationId: string;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  ts: string;
+  action: string;
+  detail: string;
+}
+
+export interface SyncVoteRecord {
+  clientVoteId: string;
+  stationId: string;
+  cnicHash: string;
+  candidateId: string;
+  castAt: string;
+  status: 'accepted' | 'conflict';
+  reason?: string;
+  ballotId?: number;
+  receivedAt: string;
 }
 
 export interface BallotRecord {
@@ -109,6 +132,8 @@ export interface BallotRecord {
   choice: string;
   cast_at: string;
   receipt_hash?: string;
+  /** Internal receipt salt. NEVER exposed via receipt/results APIs. */
+  receipt_nonce?: string;
   prev_hash?: string;
   chain_hash?: string;
 }
@@ -117,10 +142,14 @@ export const BALLOT_GENESIS_HASH = '0'.repeat(64);
 export function ballotChainHash(prevHash: string, ballotId: number, choice: string, castAt: string, receiptHash: string): string {
   return createHash('sha256').update(`${prevHash}:${ballotId}:${choice}:${castAt}:${receiptHash}`).digest('hex');
 }
-function verifyBallotRows(rows: {id:number;choice:string;cast_at:string;receipt_hash?:string|null;prev_hash?:string|null;chain_hash?:string|null}[]): BallotIntegrity {
+function verifyBallotRows(rows: {id:number;choice:string;cast_at:string;receipt_hash?:string|null;receipt_nonce?:string|null;prev_hash?:string|null;chain_hash?:string|null}[]): BallotIntegrity {
   let prev = BALLOT_GENESIS_HASH;
   for (const b of rows) {
-    const receipt = createHash('sha256').update(`${b.id}:${b.choice}:${b.cast_at}`).digest('hex');
+    // Salted receipt for ballots cast since v1.6; ballots cast before it
+    // have no nonce and keep verifying against the legacy formula.
+    const receipt = b.receipt_nonce
+      ? createHash('sha256').update(`${b.id}:${b.choice}:${b.cast_at}:${b.receipt_nonce}`).digest('hex')
+      : createHash('sha256').update(`${b.id}:${b.choice}:${b.cast_at}`).digest('hex');
     if (!b.receipt_hash || b.receipt_hash !== receipt) return { valid:false, ballotsChecked:rows.length, brokenAtId:b.id, reason:'receipt_hash mismatch — ballot record was changed after casting' };
     if (!b.prev_hash || b.prev_hash !== prev) return { valid:false, ballotsChecked:rows.length, brokenAtId:b.id, reason:'prev_hash mismatch — a ballot was inserted, removed or reordered' };
     if (!b.chain_hash || b.chain_hash !== ballotChainHash(prev,b.id,b.choice,b.cast_at,receipt)) return { valid:false, ballotsChecked:rows.length, brokenAtId:b.id, reason:'chain_hash mismatch — ballot record was changed after casting' };
@@ -369,6 +398,25 @@ export async function getDb(): Promise<Database> {
     } catch {}
     try { dbInstance.run(`ALTER TABLE ballots ADD COLUMN prev_hash TEXT;`); } catch {}
     try { dbInstance.run(`ALTER TABLE ballots ADD COLUMN chain_hash TEXT;`); } catch {}
+    try { dbInstance.run(`ALTER TABLE ballots ADD COLUMN receipt_nonce TEXT;`); } catch {}
+    // Officer audit log (persisted, capped at 500) + central-sync ledger.
+    dbInstance.run(`CREATE TABLE IF NOT EXISTS audit_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts TEXT NOT NULL,
+      action TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT ''
+    );`);
+    dbInstance.run(`CREATE TABLE IF NOT EXISTS sync_votes (
+      client_vote_id TEXT PRIMARY KEY,
+      station_id TEXT NOT NULL,
+      cnic_hash TEXT NOT NULL,
+      candidate_id TEXT NOT NULL,
+      cast_at TEXT NOT NULL,
+      status TEXT NOT NULL,
+      reason TEXT,
+      ballot_id INTEGER,
+      received_at TEXT NOT NULL
+    );`);
     // Backfill hash chain for ballots cast before immutability existed,
     // in cast (id) order. Only rows missing chain data are filled; a row
     // that already has hashes is never rewritten here.
@@ -459,6 +507,9 @@ export async function getDb(): Promise<Database> {
       ['subtitle', 'Constituency NA-127 (Lahore-XI) // Biometric Polling Station #42'],
       ['isBallotLocked', '0'],
       ['autoApprove', '1'],
+      ['resultsEmbargo', '0'],
+      // Generated once; INSERT OR IGNORE keeps the first value forever.
+      ['stationId', generateStationId()],
     ];
     for (const [key, val] of configKeys) {
       dbInstance.run(`INSERT OR IGNORE INTO election_config (key, value) VALUES (?, ?)`, [key, val]);
@@ -586,6 +637,107 @@ export async function verifyAdminPin(pin: string): Promise<boolean> {
   return ok;
 }
 
+
+// Persisted station identity: FV-XXXXXX, generated once at first boot.
+export function generateStationId(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = randomBytes(6);
+  let suffix = '';
+  for (const b of bytes) suffix += alphabet[b % alphabet.length];
+  return `FV-${suffix}`;
+}
+
+// ============================================================
+// OFFICER AUDIT LOG — persisted, newest first, capped at 500.
+// Actions: enroll, voter_suspend, voter_approve, voter_delete,
+// candidate_save, candidate_delete, candidate_reorder,
+// threshold_change, reset, backup_import, backup_export,
+// pin_change, ballot_lock, embargo_toggle, sync_accepted,
+// sync_conflict.
+// ============================================================
+export const AUDIT_LOG_CAP = 500;
+
+export async function addAuditLog(action: string, detail = ''): Promise<void> {
+  // Best-effort: an audit write must never fail the officer action itself
+  // (enroll/reset/export keep working for the demo even if logging fails).
+  try {
+  const db = await getDb();
+  db.run(`INSERT INTO audit_log (ts, action, detail) VALUES (?, ?, ?)`, [
+    new Date().toISOString(),
+    action,
+    String(detail || '').slice(0, 500),
+  ]);
+  db.run(
+    `DELETE FROM audit_log WHERE id NOT IN (SELECT id FROM audit_log ORDER BY id DESC LIMIT ?)`,
+    [AUDIT_LOG_CAP]
+  );
+  persistDb();
+  } catch (err) {
+    console.error('Audit log write failed (action itself unaffected):', err);
+  }
+}
+
+export async function getAuditLog(): Promise<AuditLogEntry[]> {
+  const db = await getDb();
+  const res = db.exec(`SELECT id, ts, action, detail FROM audit_log ORDER BY id DESC LIMIT ?`, [AUDIT_LOG_CAP]);
+  if (!res.length || !res[0].values) return [];
+  return res[0].values.map((r: any[]) => ({
+    id: r[0] as number,
+    ts: r[1] as string,
+    action: r[2] as string,
+    detail: (r[3] as string) || '',
+  }));
+}
+
+/**
+ * Change the officer PIN. Verifies the current PIN, requires the new PIN
+ * to be 4-8 digits, stores only a fresh salted SHA-256 hash (the old PIN
+ * stops working immediately) and audit-logs the change.
+ */
+export async function changeAdminPin(currentPin: string, newPin: string): Promise<void> {
+  if (!(await verifyAdminPin(currentPin))) {
+    const err: any = new Error('Current officer PIN is incorrect');
+    err.status = 401;
+    throw err;
+  }
+  if (!/^\d{4,8}$/.test(newPin)) {
+    const err: any = new Error('New PIN must be 4 to 8 digits');
+    err.status = 400;
+    throw err;
+  }
+  const db = await getDb();
+  const salt = randomBytes(16).toString('hex');
+  db.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('adminPinHash', ?)`, [
+    hashAdminPin(newPin, salt),
+  ]);
+  db.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('adminPinSalt', ?)`, [salt]);
+  db.run(`DELETE FROM election_config WHERE key = 'adminPin'`);
+  persistDb();
+  await addAuditLog('pin_change', 'Officer PIN changed');
+}
+
+export async function getSecurityStatus(): Promise<{
+  defaultPinInUse: boolean;
+  resultsEmbargo: boolean;
+  stationId: string;
+}> {
+  const config = await getElectionConfig();
+  return {
+    defaultPinInUse: await verifyAdminPin('2026'),
+    resultsEmbargo: config.resultsEmbargo,
+    stationId: config.stationId,
+  };
+}
+
+export async function setResultsEmbargo(embargo: boolean): Promise<void> {
+  const db = await getDb();
+  db.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('resultsEmbargo', ?)`, [
+    embargo ? '1' : '0',
+  ]);
+  persistDb();
+  await addAuditLog('embargo_toggle', embargo ? 'Public results embargoed' : 'Public results embargo lifted');
+}
+
 // Cosine similarity between two float vectors
 export function cosineSimilarity(vecA: number[], vecB: number[]): number {
   if (!vecA || !vecB || vecA.length !== vecB.length || vecA.length === 0) {
@@ -638,12 +790,24 @@ export async function getElectionConfig(): Promise<ElectionConfig> {
   // somehow still exists) and not the hash/salt either. Callers that need
   // to check a PIN use verifyAdminPin(). The field stays in the type as
   // an empty string so legacy callers that destructure it keep working.
+  // stationId is generated once and persisted; a database that predates
+  // it gets one here on first read and keeps it from then on.
+  let stationId = configMap['stationId'];
+  if (!stationId) {
+    stationId = generateStationId();
+    db.run(`INSERT OR IGNORE INTO election_config (key, value) VALUES ('stationId', ?)`, [stationId]);
+    const stored = db.exec(`SELECT value FROM election_config WHERE key = 'stationId'`);
+    if (stored.length && stored[0].values.length) stationId = stored[0].values[0][0] as string;
+    persistDb();
+  }
   return {
     title: configMap['title'] || 'TECH EXPO 2026 GENERAL ELECTION',
     subtitle: configMap['subtitle'] || 'Official Biometric Polling Station #01',
     isBallotLocked: configMap['isBallotLocked'] === '1',
     autoApprove: configMap['autoApprove'] === '1',
     adminPin: '',
+    resultsEmbargo: configMap['resultsEmbargo'] === '1',
+    stationId,
   };
 }
 
@@ -675,6 +839,9 @@ export async function updateElectionConfig(updates: Partial<ElectionConfig>): Pr
   }
   if (updates.autoApprove !== undefined) {
     db.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('autoApprove', ?)`, [updates.autoApprove ? '1' : '0']);
+  }
+  if (updates.resultsEmbargo !== undefined) {
+    db.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('resultsEmbargo', ?)`, [updates.resultsEmbargo ? '1' : '0']);
   }
   if (updates.adminPin !== undefined) {
     // Never store the PIN in plaintext: salted SHA-256 hash only, and drop
@@ -787,6 +954,7 @@ export async function enrollVoter(
 
   persistDb();
   invalidateVotersCache();
+  await addAuditLog('enroll', `Voter #${id} enrolled: ${name.trim()}`);
 
   return {
     id,
@@ -831,6 +999,10 @@ export async function approveVoter(
   }
 
   const row = voterRes[0].values[0];
+  await addAuditLog(
+    status === 'approved' ? 'voter_approve' : 'voter_suspend',
+    `Voter #${id} (${row[1] as string}) set to ${status}`
+  );
 
   return {
     id: row[0] as number,
@@ -853,6 +1025,7 @@ export async function bulkApprovePending(): Promise<{ approvedCount: number }> {
   db.run(`UPDATE voters SET approval_status = 'approved', approved_at = ? WHERE approval_status = 'pending'`, [now]);
   persistDb();
   invalidateVotersCache();
+  if (pendingCount > 0) await addAuditLog('voter_approve', `Bulk-approved ${pendingCount} pending voter(s)`);
   return { approvedCount: pendingCount };
 }
 
@@ -860,7 +1033,7 @@ export async function deleteVoter(id: number): Promise<void> {
   const db = await getDb();
   const cfg = await getElectionConfig();
   if (cfg.isBallotLocked) throw new Error('Electoral ballot paper is locked — unlock before deleting voters');
-  const exists = db.exec(`SELECT id, has_voted FROM voters WHERE id = ?`, [id]);
+  const exists = db.exec(`SELECT id, has_voted, name FROM voters WHERE id = ?`, [id]);
   if (!exists.length || !exists[0].values || !exists[0].values.length) {
     throw new Error(`Voter with ID #${id} not found in database`);
   }
@@ -872,9 +1045,11 @@ export async function deleteVoter(id: number): Promise<void> {
       `Voter #${id} has already voted and cannot be deleted — their anonymous ballot stays counted in the results`
     );
   }
+  const deletedName = (exists[0].values[0][2] as string) || '';
   db.run(`DELETE FROM voters WHERE id = ?`, [id]);
   persistDb();
   invalidateVotersCache();
+  await addAuditLog('voter_delete', `Voter #${id} deleted: ${deletedName}`);
 }
 
 export async function getAllVoters(statusFilter?: string): Promise<VoterRecord[]> {
@@ -1125,6 +1300,7 @@ export async function saveCandidate(candidate: CandidateRecord): Promise<Candida
   );
 
   persistDb();
+  await addAuditLog('candidate_save', `Candidate saved: ${name} (${candidate.id})`);
   return candidate;
 }
 
@@ -1136,15 +1312,17 @@ export async function deleteCandidate(id: string): Promise<void> {
     throw new Error('Electoral ballot paper is locked. Unlock to modify candidates.');
   }
 
-  const exists = db.exec(`SELECT id FROM candidates WHERE id = ?`, [id]);
+  const exists = db.exec(`SELECT id, name FROM candidates WHERE id = ?`, [id]);
   if (!exists.length || !exists[0].values || !exists[0].values.length) {
     const err: any = new Error(`Candidate with id "${id}" not found`);
     err.status = 404;
     throw err;
   }
 
+  const deletedCandName = (exists[0].values[0][1] as string) || id;
   db.run(`DELETE FROM candidates WHERE id = ?`, [id]);
   persistDb();
+  await addAuditLog('candidate_delete', `Candidate deleted: ${deletedCandName} (${id})`);
 }
 
 export async function reorderCandidates(candidateIds: string[]): Promise<void> {
@@ -1186,6 +1364,7 @@ export async function reorderCandidates(candidateIds: string[]): Promise<void> {
   }
 
   persistDb();
+  await addAuditLog('candidate_reorder', `Ballot paper reordered: ${candidateIds.join(', ')}`);
 }
 
 // ==========================================
@@ -1260,6 +1439,7 @@ async function castBallotInner(voterId: number, choice: string): Promise<BallotR
   const castAt = new Date().toISOString();
   let ballotId = 0;
   let receiptHash = '';
+  let receiptNonce = '';
   let prevHash = BALLOT_GENESIS_HASH;
   let chainHash = '';
 
@@ -1272,11 +1452,15 @@ async function castBallotInner(voterId: number, choice: string): Promise<BallotR
     const ballotIdRes = db.exec(`SELECT last_insert_rowid() as id`);
     ballotId = ballotIdRes[0].values[0][0] as number;
 
-    // 2. Receipt = SHA-256 hash of the ballot record itself (not a random string).
-    // A failure here must fail the whole transaction — a ballot with no
-    // receipt is not a validly recorded vote.
+    // 2. Receipt = SHA-256 of ballotId:choice:castAt:randomNonce. The
+    // nonce salts the receipt so it cannot be brute-forced back to the
+    // candidate from the small choice set; it is stored internally and
+    // never exposed via any receipt/results API. A failure here must
+    // fail the whole transaction — a ballot with no receipt is not a
+    // validly recorded vote.
+    receiptNonce = randomBytes(16).toString('hex');
     receiptHash = createHash('sha256')
-      .update(`${ballotId}:${matchedCandidate}:${castAt}`)
+      .update(`${ballotId}:${matchedCandidate}:${castAt}:${receiptNonce}`)
       .digest('hex');
     // 2b. Hash-chain this ballot to every ballot cast before it. Changing,
     // deleting, inserting or reordering any cast ballot breaks the chain
@@ -1284,7 +1468,7 @@ async function castBallotInner(voterId: number, choice: string): Promise<BallotR
     const prevRes = db.exec(`SELECT chain_hash FROM ballots WHERE id < ? ORDER BY id DESC LIMIT 1`, [ballotId]);
     prevHash = (prevRes.length && prevRes[0].values.length && prevRes[0].values[0][0]) ? prevRes[0].values[0][0] as string : BALLOT_GENESIS_HASH;
     chainHash = ballotChainHash(prevHash, ballotId, matchedCandidate, castAt, receiptHash);
-    db.run(`UPDATE ballots SET receipt_hash = ?, prev_hash = ?, chain_hash = ? WHERE id = ?`, [receiptHash, prevHash, chainHash, ballotId]);
+    db.run(`UPDATE ballots SET receipt_hash = ?, receipt_nonce = ?, prev_hash = ?, chain_hash = ? WHERE id = ?`, [receiptHash, receiptNonce, prevHash, chainHash, ballotId]);
 
     // 3. Mark voter as voted in the participation ledger
     db.run(`UPDATE voters SET has_voted = 1 WHERE id = ? AND has_voted = 0`, [voterId]);
@@ -1305,6 +1489,7 @@ async function castBallotInner(voterId: number, choice: string): Promise<BallotR
     choice: matchedCandidate,
     cast_at: castAt,
     receipt_hash: receiptHash,
+    receipt_nonce: receiptNonce,
     prev_hash: prevHash,
     chain_hash: chainHash,
   };
@@ -1312,8 +1497,8 @@ async function castBallotInner(voterId: number, choice: string): Promise<BallotR
 
 export async function verifyBallotChain(): Promise<BallotIntegrity> {
   const db = await getDb();
-  const res = db.exec(`SELECT id, choice, cast_at, receipt_hash, prev_hash, chain_hash FROM ballots ORDER BY id ASC`);
-  const rows = res.length && res[0].values ? res[0].values.map((r:any[])=>({id:r[0],choice:r[1],cast_at:r[2],receipt_hash:r[3],prev_hash:r[4],chain_hash:r[5]})) : [];
+  const res = db.exec(`SELECT id, choice, cast_at, receipt_hash, receipt_nonce, prev_hash, chain_hash FROM ballots ORDER BY id ASC`);
+  const rows = res.length && res[0].values ? res[0].values.map((r:any[])=>({id:r[0],choice:r[1],cast_at:r[2],receipt_hash:r[3],receipt_nonce:r[4],prev_hash:r[5],chain_hash:r[6]})) : [];
   return verifyBallotRows(rows as any);
 }
 
@@ -1413,12 +1598,14 @@ export async function resetDemo(clearAll = false): Promise<void> {
   db.run(`BEGIN TRANSACTION;`);
   try {
     db.run(`DELETE FROM ballots;`);
+    db.run(`DELETE FROM sync_votes;`);
     if (clearAll) db.run(`DELETE FROM voters;`);
     else db.run(`UPDATE voters SET has_voted = 0;`);
     db.run(`COMMIT;`);
   } catch(e){ try{db.run(`ROLLBACK;`);}catch{} throw e; }
   invalidateVotersCache();
   persistDb();
+  await addAuditLog('reset', clearAll ? 'Full reset: all voter and ballot data wiped' : 'Reset: ballots cleared, voters reset to not-voted');
 }
 
 /**
@@ -1472,6 +1659,11 @@ export async function getPublicResults(): Promise<PublicElectionResults> {
   // Ballots matching no candidate on the current ballot paper.
   const unmatchedVotes = totalVotesCast - matchedVotes;
 
+  // Results embargo: while the officer has embargoed results, the public
+  // screen keeps the candidate list + integrity but every count is 0.
+  // Admin stats are unaffected and keep showing the real numbers.
+  const embargoed = config.resultsEmbargo;
+
   // Calculate percentages and leading candidate
   let maxVotes = -1;
   rawResults.forEach((r) => {
@@ -1489,9 +1681,9 @@ export async function getPublicResults(): Promise<PublicElectionResults> {
       sign_icon: cand.sign_icon,
       photo_url: cand.photo_url,
       display_order: cand.display_order,
-      votes,
-      percentage,
-      isLeading: votes === maxVotes && votes > 0,
+      votes: embargoed ? 0 : votes,
+      percentage: embargoed ? 0 : percentage,
+      isLeading: !embargoed && votes === maxVotes && votes > 0,
       education: cand.education,
       profession: cand.profession,
       age: cand.age,
@@ -1515,12 +1707,472 @@ export async function getPublicResults(): Promise<PublicElectionResults> {
     subtitle: config.subtitle || 'Constituency NA-127 (Lahore-XI) // Biometric Polling Station #42',
     constituency: 'NA-127 (Lahore-XI)',
     pollingStation: 'Polling Station #42, Govt. Model High School',
-    totalVotesCast,
+    totalVotesCast: embargoed ? 0 : totalVotesCast,
+    totalVotes: embargoed ? 0 : totalVotesCast,
+    embargoed,
     totalRegistered,
-    turnoutPercentage,
-    unmatchedVotes,
+    turnoutPercentage: embargoed ? 0 : turnoutPercentage,
+    unmatchedVotes: embargoed ? 0 : unmatchedVotes,
     candidates: formattedCandidates,
     integrity: await verifyBallotChain(),
     lastUpdated: new Date().toISOString(),
   };
+}
+
+// ============================================================
+// CENTRAL SYNC — stations push votes cast offline; the centre
+// accepts each CNIC once. A vote whose cnicHash (SHA-256 of the
+// CNIC digits only) matches a voter who already voted locally,
+// or a previously accepted synced vote, is recorded as a
+// conflict and NOT counted. Idempotent by clientVoteId: a
+// replayed vote returns its original outcome, never a second
+// ballot. Accepted votes become normal hash-chained ballots
+// with salted receipts, and a matching local voter is marked
+// has_voted.
+// ============================================================
+export interface SyncVoteInput {
+  clientVoteId: string;
+  cnicHash: string;
+  candidateId: string;
+  castAt: string;
+}
+
+function syncRowToRecord(r: any[]): SyncVoteRecord {
+  return {
+    clientVoteId: r[0] as string,
+    stationId: r[1] as string,
+    cnicHash: r[2] as string,
+    candidateId: r[3] as string,
+    castAt: r[4] as string,
+    status: r[5] as 'accepted' | 'conflict',
+    reason: (r[6] as string) || undefined,
+    ballotId: r[7] != null ? (r[7] as number) : undefined,
+    receivedAt: r[8] as string,
+  };
+}
+
+export async function getSyncRecords(): Promise<{ conflicts: SyncVoteRecord[]; accepted: SyncVoteRecord[] }> {
+  const db = await getDb();
+  const res = db.exec(
+    `SELECT client_vote_id, station_id, cnic_hash, candidate_id, cast_at, status, reason, ballot_id, received_at FROM sync_votes ORDER BY rowid ASC`
+  );
+  const rows = res.length && res[0].values ? res[0].values.map(syncRowToRecord) : [];
+  return {
+    conflicts: rows.filter((r) => r.status === 'conflict'),
+    accepted: rows.filter((r) => r.status === 'accepted'),
+  };
+}
+
+export function syncVotes(
+  stationId: string,
+  votes: SyncVoteInput[]
+): Promise<{ accepted: any[]; conflicts: any[]; results: any[] }> {
+  // Serialised with local casting so chain prev_hash can never race.
+  const run = castQueue.then(() => syncVotesInner(stationId, votes));
+  castQueue = run.catch(() => {});
+  return run;
+}
+
+async function syncVotesInner(
+  stationId: string,
+  votes: SyncVoteInput[]
+): Promise<{ accepted: any[]; conflicts: any[]; results: any[] }> {
+  const db = await getDb();
+  const candidates = await getCandidates();
+  const receivedAt = new Date().toISOString();
+  const accepted: any[] = [];
+  const conflicts: any[] = [];
+  const results: any[] = [];
+  const auditEvents: { action: string; detail: string }[] = [];
+
+  // Voters by CNIC hash (SHA-256 of digits only — same formula stations use).
+  const voterRes = db.exec(`SELECT id, cnic, has_voted FROM voters`);
+  const voterByCnicHash = new Map<string, { id: number; hasVoted: boolean }>();
+  if (voterRes.length && voterRes[0].values) {
+    for (const r of voterRes[0].values) {
+      const digits = String(r[1] || '').replace(/\D/g, '');
+      if (!digits) continue;
+      const hash = createHash('sha256').update(digits).digest('hex');
+      voterByCnicHash.set(hash, { id: r[0] as number, hasVoted: Boolean(r[2]) });
+    }
+  }
+  const existingRes = db.exec(
+    `SELECT client_vote_id, station_id, cnic_hash, candidate_id, cast_at, status, reason, ballot_id, received_at FROM sync_votes`
+  );
+  const existingByClientId = new Map<string, SyncVoteRecord>();
+  const acceptedCnicHashes = new Set<string>();
+  if (existingRes.length && existingRes[0].values) {
+    for (const r of existingRes[0].values) {
+      const rec = syncRowToRecord(r);
+      existingByClientId.set(rec.clientVoteId, rec);
+      if (rec.status === 'accepted') acceptedCnicHashes.add(rec.cnicHash.toLowerCase());
+    }
+  }
+
+  db.run(`BEGIN TRANSACTION;`);
+  try {
+    for (const vote of votes) {
+      const clientVoteId = String(vote.clientVoteId);
+      const cnicHash = String(vote.cnicHash || '').toLowerCase();
+      const candidateId = String(vote.candidateId || '');
+      const castAtDate = new Date(vote.castAt);
+      const castAt = Number.isNaN(castAtDate.getTime()) ? receivedAt : castAtDate.toISOString();
+
+      const prior = existingByClientId.get(clientVoteId);
+      if (prior) {
+        const entry = { ...prior, duplicate: true };
+        results.push(entry);
+        (prior.status === 'accepted' ? accepted : conflicts).push(entry);
+        continue;
+      }
+
+      const candidate =
+        candidates.find((c) => c.id === candidateId) ||
+        candidates.find((c) => c.name.toLowerCase() === candidateId.trim().toLowerCase());
+      const matchedVoter = voterByCnicHash.get(cnicHash);
+
+      let status: 'accepted' | 'conflict' = 'accepted';
+      let reason: string | undefined;
+      if (!candidate) {
+        status = 'conflict';
+        reason = 'unknown_candidate';
+      } else if ((matchedVoter && matchedVoter.hasVoted) || acceptedCnicHashes.has(cnicHash)) {
+        status = 'conflict';
+        reason = 'already_voted';
+      }
+
+      let ballotId: number | undefined;
+      if (status === 'accepted' && candidate) {
+        db.run(`INSERT INTO ballots (choice, cast_at) VALUES (?, ?)`, [candidate.name, castAt]);
+        const idRes = db.exec(`SELECT last_insert_rowid() as id`);
+        ballotId = idRes[0].values[0][0] as number;
+        const nonce = randomBytes(16).toString('hex');
+        const receiptHash = createHash('sha256')
+          .update(`${ballotId}:${candidate.name}:${castAt}:${nonce}`)
+          .digest('hex');
+        const prevRes = db.exec(
+          `SELECT chain_hash FROM ballots WHERE id < ? ORDER BY id DESC LIMIT 1`,
+          [ballotId]
+        );
+        const prevHash =
+          prevRes.length && prevRes[0].values.length && prevRes[0].values[0][0]
+            ? (prevRes[0].values[0][0] as string)
+            : BALLOT_GENESIS_HASH;
+        const chainHash = ballotChainHash(prevHash, ballotId, candidate.name, castAt, receiptHash);
+        db.run(
+          `UPDATE ballots SET receipt_hash = ?, receipt_nonce = ?, prev_hash = ?, chain_hash = ? WHERE id = ?`,
+          [receiptHash, nonce, prevHash, chainHash, ballotId]
+        );
+        if (matchedVoter) {
+          db.run(`UPDATE voters SET has_voted = 1 WHERE id = ?`, [matchedVoter.id]);
+          matchedVoter.hasVoted = true;
+        }
+        acceptedCnicHashes.add(cnicHash);
+      }
+
+      db.run(
+        `INSERT INTO sync_votes (client_vote_id, station_id, cnic_hash, candidate_id, cast_at, status, reason, ballot_id, received_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [clientVoteId, stationId, cnicHash, candidateId, castAt, status, reason || null, ballotId ?? null, receivedAt]
+      );
+      const record: SyncVoteRecord = {
+        clientVoteId,
+        stationId,
+        cnicHash,
+        candidateId,
+        castAt,
+        status,
+        reason,
+        ballotId,
+        receivedAt,
+      };
+      existingByClientId.set(clientVoteId, record);
+      results.push(record);
+      (status === 'accepted' ? accepted : conflicts).push(record);
+      auditEvents.push({
+        action: status === 'accepted' ? 'sync_accepted' : 'sync_conflict',
+        detail:
+          status === 'accepted'
+            ? `Sync vote ${clientVoteId} from ${stationId} accepted as ballot #${ballotId}`
+            : `Sync vote ${clientVoteId} from ${stationId} conflict: ${reason}`,
+      });
+    }
+    db.run(`COMMIT;`);
+  } catch (txErr) {
+    try {
+      db.run(`ROLLBACK;`);
+    } catch {}
+    throw txErr;
+  }
+
+  persistDb();
+  invalidateVotersCache();
+  for (const event of auditEvents) await addAuditLog(event.action, event.detail);
+  return { accepted, conflicts, results };
+}
+
+// ============================================================
+// BACKUP EXPORT / IMPORT (server parity with Device Mode).
+// Export carries voters (with embeddings), candidates, ballots
+// (with internal receipt nonces — required to verify salted
+// receipts after a restore; this is an officer-only backup
+// file, never a public API), config, threshold, auditLog and
+// the sync ledger. PIN material is never exported or imported.
+// ============================================================
+export function clampThreshold(value: number): number {
+  return Number(Math.min(0.92, Math.max(0.7, value)).toFixed(2));
+}
+
+export async function exportBackup(): Promise<any> {
+  await addAuditLog('backup_export', 'Backup exported by officer');
+  const db = await getDb();
+  const config = await getElectionConfig();
+  const thresholdRaw = await getConfigValue('matchThreshold');
+  const thresholdParsed = thresholdRaw ? Number(thresholdRaw) : NaN;
+  const ballotRes = db.exec(
+    `SELECT id, choice, cast_at, receipt_hash, receipt_nonce, prev_hash, chain_hash FROM ballots ORDER BY id ASC`
+  );
+  const ballots =
+    ballotRes.length && ballotRes[0].values
+      ? ballotRes[0].values.map((r: any[]) => ({
+          id: r[0],
+          choice: r[1],
+          cast_at: r[2],
+          receipt_hash: r[3] || undefined,
+          receipt_nonce: r[4] || undefined,
+          prev_hash: r[5] || undefined,
+          chain_hash: r[6] || undefined,
+        }))
+      : [];
+  const sync = await getSyncRecords();
+  return {
+    exportedAt: new Date().toISOString(),
+    config: {
+      title: config.title,
+      subtitle: config.subtitle,
+      isBallotLocked: config.isBallotLocked,
+      autoApprove: config.autoApprove,
+      resultsEmbargo: config.resultsEmbargo,
+      stationId: config.stationId,
+    },
+    threshold: Number.isFinite(thresholdParsed) ? clampThreshold(thresholdParsed) : 0.82,
+    candidates: await getCandidates(),
+    voters: await getAllVoters(),
+    ballots,
+    auditLog: await getAuditLog(),
+    syncVotes: [...sync.accepted, ...sync.conflicts],
+  };
+}
+
+export async function importBackup(backup: any): Promise<void> {
+  const bad = (msg: string) => {
+    const err: any = new Error(`Invalid backup file: ${msg}`);
+    err.status = 400;
+    return err;
+  };
+  if (!backup || typeof backup !== 'object' || Array.isArray(backup)) throw bad('backup must be an object');
+  if (!Array.isArray(backup.voters)) throw bad('voters must be an array');
+  if (!Array.isArray(backup.candidates)) throw bad('candidates must be an array');
+  const ballots: any[] = backup.ballots === undefined ? [] : backup.ballots;
+  if (!Array.isArray(ballots)) throw bad('ballots must be an array when present');
+  const auditLog: any[] = backup.auditLog === undefined ? [] : backup.auditLog;
+  if (!Array.isArray(auditLog)) throw bad('auditLog must be an array when present');
+
+  const voterIds = new Set<number>();
+  const seenCnics = new Set<string>();
+  for (const v of backup.voters) {
+    if (!v || typeof v !== 'object') throw bad('every voter must be an object');
+    if (typeof v.id !== 'number' || !Number.isInteger(v.id) || v.id <= 0) throw bad('every voter must have a numeric id');
+    if (typeof v.name !== 'string' || !v.name.trim()) throw bad(`voter #${v.id} must have a name`);
+    if (voterIds.has(v.id)) throw bad(`duplicate voter id ${v.id}`);
+    voterIds.add(v.id);
+    if (
+      v.embedding !== undefined &&
+      (!Array.isArray(v.embedding) ||
+        (v.embedding.length > 0 &&
+          (v.embedding.length !== 128 || !v.embedding.every((n: any) => typeof n === 'number' && Number.isFinite(n)))))
+    ) {
+      throw bad(`voter #${v.id} has an invalid embedding`);
+    }
+    const digits = typeof v.cnic === 'string' ? v.cnic.replace(/\D/g, '') : '';
+    if (digits) {
+      if (seenCnics.has(digits)) throw bad(`duplicate CNIC on voter #${v.id}`);
+      seenCnics.add(digits);
+    }
+  }
+  const candidateIds = new Set<string>();
+  const candidateNames = new Set<string>();
+  for (const c of backup.candidates) {
+    if (!c || typeof c !== 'object') throw bad('every candidate must be an object');
+    if (typeof c.id !== 'string' || !c.id) throw bad('every candidate must have a string id');
+    if (typeof c.name !== 'string' || !c.name.trim()) throw bad(`candidate "${c.id}" must have a name`);
+    if (candidateIds.has(c.id)) throw bad(`duplicate candidate id "${c.id}"`);
+    candidateIds.add(c.id);
+    const lname = c.name.trim().toLowerCase();
+    if (candidateNames.has(lname)) throw bad(`duplicate candidate name "${c.name}"`);
+    candidateNames.add(lname);
+  }
+  const ballotIds = new Set<number>();
+  for (const b of ballots) {
+    if (!b || typeof b !== 'object') throw bad('every ballot must be an object');
+    if (typeof b.choice !== 'string' || !b.choice.trim()) throw bad('every ballot must have a choice string');
+    if (!candidateNames.has(b.choice.trim().toLowerCase())) {
+      throw bad(`ballot choice "${b.choice}" is not a candidate in this backup`);
+    }
+    if (typeof b.id !== 'number' || !Number.isInteger(b.id)) throw bad('ballot ids must be numeric');
+    if (ballotIds.has(b.id)) throw bad(`duplicate ballot id ${b.id}`);
+    ballotIds.add(b.id);
+    if (!b.receipt_hash || !b.prev_hash || !b.chain_hash) {
+      throw bad('cast ballots are missing integrity hashes and cannot be verified');
+    }
+    for (const k of ['receipt_hash', 'prev_hash', 'chain_hash']) {
+      if (!/^[0-9a-f]{64}$/.test(b[k])) throw bad(`ballot ${k} is malformed`);
+    }
+    if (b.receipt_nonce !== undefined && b.receipt_nonce !== null && !/^[0-9a-f]+$/i.test(String(b.receipt_nonce))) {
+      throw bad('ballot receipt_nonce is malformed');
+    }
+  }
+  if (ballots.length > 0) {
+    const integrity = verifyBallotRows([...ballots].sort((a, b) => a.id - b.id));
+    if (!integrity.valid) {
+      throw bad(`ballot integrity check failed at ballot #${integrity.brokenAtId} — ${integrity.reason}`);
+    }
+  }
+  let threshold: number | undefined;
+  if (backup.threshold !== undefined) {
+    if (typeof backup.threshold !== 'number' || !Number.isFinite(backup.threshold)) {
+      throw bad('threshold must be a number');
+    }
+    threshold = clampThreshold(backup.threshold);
+  }
+  // Config allowlist only — adminPin / PIN material is never imported.
+  const cfg: Record<string, any> = {};
+  if (backup.config !== undefined) {
+    if (!backup.config || typeof backup.config !== 'object') throw bad('config must be an object');
+    if (typeof backup.config.title === 'string') cfg.title = backup.config.title;
+    if (typeof backup.config.subtitle === 'string') cfg.subtitle = backup.config.subtitle;
+    if (typeof backup.config.isBallotLocked === 'boolean') cfg.isBallotLocked = backup.config.isBallotLocked;
+    if (typeof backup.config.autoApprove === 'boolean') cfg.autoApprove = backup.config.autoApprove;
+    if (typeof backup.config.resultsEmbargo === 'boolean') cfg.resultsEmbargo = backup.config.resultsEmbargo;
+    if (typeof backup.config.stationId === 'string' && /^FV-[A-Z0-9]{6}$/.test(backup.config.stationId)) {
+      cfg.stationId = backup.config.stationId;
+    }
+  }
+
+  const db = await getDb();
+  db.run(`BEGIN TRANSACTION;`);
+  try {
+    db.run(`DELETE FROM ballots;`);
+    db.run(`DELETE FROM sync_votes;`);
+    db.run(`DELETE FROM voters;`);
+    db.run(`DELETE FROM candidates;`);
+    db.run(`DELETE FROM audit_log;`);
+    for (const c of backup.candidates) {
+      db.run(
+        `INSERT INTO candidates (id, name, party, tagline, sign_name, sign_icon, sign_image_url, photo_url, display_order, base_votes, education, profession, age, hometown, experience)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          c.id,
+          c.name.trim(),
+          typeof c.party === 'string' ? c.party : 'Independent',
+          typeof c.tagline === 'string' ? c.tagline : '',
+          typeof c.sign_name === 'string' ? c.sign_name : '',
+          typeof c.sign_icon === 'string' ? c.sign_icon : 'scale',
+          typeof c.sign_image_url === 'string' ? c.sign_image_url : null,
+          typeof c.photo_url === 'string' ? c.photo_url : '',
+          Number(c.display_order || 0),
+          Number(c.base_votes || 0),
+          typeof c.education === 'string' ? c.education : null,
+          typeof c.profession === 'string' ? c.profession : null,
+          typeof c.age === 'number' ? c.age : null,
+          typeof c.hometown === 'string' ? c.hometown : null,
+          typeof c.experience === 'string' ? c.experience : null,
+        ]
+      );
+    }
+    for (const v of backup.voters) {
+      const digits = typeof v.cnic === 'string' ? v.cnic.replace(/\D/g, '') : '';
+      db.run(
+        `INSERT INTO voters (id, name, cnic, father_name, gender, dob, province, district, constituency, polling_station, electoral_block_code, family_tree_no, nadra_verified, embedding, photo, approval_status, has_voted, enrolled_at, approved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          v.id,
+          v.name.trim(),
+          digits || null,
+          typeof v.father_name === 'string' ? v.father_name : null,
+          typeof v.gender === 'string' ? v.gender : null,
+          typeof v.dob === 'string' ? v.dob : null,
+          typeof v.province === 'string' ? v.province : null,
+          typeof v.district === 'string' ? v.district : null,
+          typeof v.constituency === 'string' ? v.constituency : null,
+          typeof v.polling_station === 'string' ? v.polling_station : null,
+          typeof v.electoral_block_code === 'string' ? v.electoral_block_code : null,
+          typeof v.family_tree_no === 'string' ? v.family_tree_no : null,
+          v.nadra_verified === true ? 1 : 0,
+          JSON.stringify(Array.isArray(v.embedding) ? v.embedding : []),
+          typeof v.photo === 'string' ? v.photo : null,
+          ['approved', 'pending', 'rejected'].includes(v.approval_status) ? v.approval_status : 'approved',
+          v.has_voted ? 1 : 0,
+          typeof v.enrolled_at === 'string' ? v.enrolled_at : new Date().toISOString(),
+          typeof v.approved_at === 'string' ? v.approved_at : null,
+        ]
+      );
+    }
+    for (const b of ballots) {
+      db.run(
+        `INSERT INTO ballots (id, choice, cast_at, receipt_hash, receipt_nonce, prev_hash, chain_hash) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [b.id, b.choice, b.cast_at, b.receipt_hash, b.receipt_nonce || null, b.prev_hash, b.chain_hash]
+      );
+    }
+    if (Array.isArray(backup.syncVotes)) {
+      const seenSync = new Set<string>();
+      for (const r of backup.syncVotes) {
+        if (!r || typeof r.clientVoteId !== 'string' || seenSync.has(r.clientVoteId)) continue;
+        seenSync.add(r.clientVoteId);
+        db.run(
+          `INSERT INTO sync_votes (client_vote_id, station_id, cnic_hash, candidate_id, cast_at, status, reason, ballot_id, received_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            r.clientVoteId,
+            typeof r.stationId === 'string' ? r.stationId : 'unknown',
+            typeof r.cnicHash === 'string' ? r.cnicHash.toLowerCase() : '',
+            typeof r.candidateId === 'string' ? r.candidateId : '',
+            typeof r.castAt === 'string' ? r.castAt : new Date().toISOString(),
+            r.status === 'accepted' ? 'accepted' : 'conflict',
+            typeof r.reason === 'string' ? r.reason : null,
+            typeof r.ballotId === 'number' ? r.ballotId : null,
+            typeof r.receivedAt === 'string' ? r.receivedAt : new Date().toISOString(),
+          ]
+        );
+      }
+    }
+    // Restore audit log chronologically (export is newest-first), capped.
+    const chronological = auditLog
+      .filter((e: any) => e && typeof e.action === 'string')
+      .slice(0, AUDIT_LOG_CAP)
+      .reverse();
+    for (const e of chronological) {
+      db.run(`INSERT INTO audit_log (ts, action, detail) VALUES (?, ?, ?)`, [
+        typeof e.ts === 'string' ? e.ts : new Date().toISOString(),
+        String(e.action).slice(0, 100),
+        typeof e.detail === 'string' ? e.detail.slice(0, 500) : '',
+      ]);
+    }
+    if (cfg.title !== undefined) db.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('title', ?)`, [cfg.title]);
+    if (cfg.subtitle !== undefined) db.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('subtitle', ?)`, [cfg.subtitle]);
+    if (cfg.isBallotLocked !== undefined) db.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('isBallotLocked', ?)`, [cfg.isBallotLocked ? '1' : '0']);
+    if (cfg.autoApprove !== undefined) db.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('autoApprove', ?)`, [cfg.autoApprove ? '1' : '0']);
+    if (cfg.resultsEmbargo !== undefined) db.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('resultsEmbargo', ?)`, [cfg.resultsEmbargo ? '1' : '0']);
+    if (cfg.stationId !== undefined) db.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('stationId', ?)`, [cfg.stationId]);
+    if (threshold !== undefined) db.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('matchThreshold', ?)`, [String(threshold)]);
+    db.run(`COMMIT;`);
+  } catch (txErr) {
+    try {
+      db.run(`ROLLBACK;`);
+    } catch {}
+    throw txErr;
+  }
+  persistDb();
+  invalidateVotersCache();
+  await addAuditLog('backup_import', 'Backup restored by officer');
 }

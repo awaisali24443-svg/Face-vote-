@@ -48,9 +48,15 @@ const DEFAULT_CONFIG = {
   subtitle: 'Constituency NA-127 (Lahore-XI) // Biometric Polling Station #42',
   isBallotLocked: false,
   autoApprove: true,
+  resultsEmbargo: false,
 };
 const DEFAULT_PIN = '2026';
 const DEFAULT_THRESHOLD = 0.82;
+// Officer threshold is clamped to 0.70-0.92 (default 0.82): below 0.70
+// false matches get likely, above 0.92 real voters stop matching.
+export function clampThreshold(value: number): number {
+  return Number(Math.min(0.92, Math.max(0.7, value)).toFixed(2));
+}
 
 const DEFAULT_CANDIDATES = [
   { id: 'cand-1', name: 'Barrister Muhammad Ali Khan', party: 'Pakistan Tehreek-e-Insaf (PTI)', tagline: 'Empowering youth, judicial transparency, anti-corruption reforms, and citizen digital governance.', sign_name: 'Cricket Bat (بلہ)', sign_icon: 'bat', photo_url: '', display_order: 1, base_votes: 0, education: 'LLB (Hons), University of the Punjab', profession: 'Advocate — Barrister-at-Law', age: 47, hometown: 'Lahore, Punjab', experience: 'Former MNA (2018–2023); chaired the Standing Committee on Law & Justice' },
@@ -100,7 +106,11 @@ export async function verifyBallotRows(ballotsIn: any[]): Promise<BallotIntegrit
   const ballots = [...ballotsIn].sort((a,b)=>a.id-b.id);
   let prev = BALLOT_GENESIS_HASH;
   for (const b of ballots) {
-    const receipt = await sha256Hex(`${b.id}:${b.choice}:${b.cast_at}`);
+    // Salted receipt since v1.6; pre-v1.6 ballots have no nonce and keep
+    // verifying against the legacy formula.
+    const receipt = b.receipt_nonce
+      ? await sha256Hex(`${b.id}:${b.choice}:${b.cast_at}:${b.receipt_nonce}`)
+      : await sha256Hex(`${b.id}:${b.choice}:${b.cast_at}`);
     if (!b.receipt_hash || b.receipt_hash !== receipt) return { valid:false, ballotsChecked:ballots.length, brokenAtId:b.id, reason:'receipt_hash mismatch — ballot record was changed after casting' };
     if (!b.prev_hash || b.prev_hash !== prev) return { valid:false, ballotsChecked:ballots.length, brokenAtId:b.id, reason:'prev_hash mismatch — a ballot was inserted, removed or reordered' };
     if (!b.chain_hash || b.chain_hash !== await ballotChainHash(prev,b.id,b.choice,b.cast_at,receipt)) return { valid:false, ballotsChecked:ballots.length, brokenAtId:b.id, reason:'chain_hash mismatch — ballot record was changed after casting' };
@@ -164,6 +174,49 @@ async function checkPin(pin:string): Promise<'ok'|'blocked'|'bad'> {
   if(await isPinValid(pin)){await clearPinFailures();return 'ok';}
   if(pin) await recordPinFailure();
   return 'bad';
+}
+
+// ---------- officer audit log (persisted in meta, capped at 500) ----------
+export interface AuditLogEntry { id: number; ts: string; action: string; detail: string; }
+const AUDIT_LOG_CAP = 500;
+async function getAuditLog(): Promise<AuditLogEntry[]> {
+  const entries = (await localMetaGet('auditLog')) as AuditLogEntry[] | undefined;
+  if (!Array.isArray(entries)) return [];
+  return [...entries].sort((a, b) => b.id - a.id).slice(0, AUDIT_LOG_CAP);
+}
+async function addAudit(action: string, detail = ''): Promise<void> {
+  // Best-effort: an audit write must never fail the officer action itself.
+  try {
+    const entries = ((await localMetaGet('auditLog')) as AuditLogEntry[] | undefined) || [];
+    const nextId = entries.reduce((max, e) => Math.max(max, typeof e.id === 'number' ? e.id : 0), 0) + 1;
+    entries.push({ id: nextId, ts: new Date().toISOString(), action, detail: String(detail || '').slice(0, 500) });
+    await localMetaSet('auditLog', entries.slice(-AUDIT_LOG_CAP));
+  } catch (err) {
+    console.error('Audit log write failed (action itself unaffected):', err);
+  }
+}
+
+// ---------- station identity (generated once, persisted) ----------
+function generateStationId(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const hex = randomHex(6);
+  let suffix = '';
+  for (let i = 0; i < 6; i++) suffix += alphabet[parseInt(hex.slice(i * 2, i * 2 + 2), 16) % alphabet.length];
+  return `FV-${suffix}`;
+}
+async function ensureStationId(): Promise<string> {
+  let stationId = (await localMetaGet('stationId')) as string | undefined;
+  if (!stationId || !/^FV-[A-Z0-9]{6}$/.test(stationId)) {
+    stationId = generateStationId();
+    await localMetaSet('stationId', stationId);
+  }
+  const config = (await localMetaGet('config')) || { ...DEFAULT_CONFIG };
+  if (config.stationId !== stationId || typeof config.resultsEmbargo !== 'boolean') {
+    config.stationId = stationId;
+    if (typeof config.resultsEmbargo !== 'boolean') config.resultsEmbargo = false;
+    await localMetaSet('config', config);
+  }
+  return stationId;
 }
 
 // ---------- face math (mirrors server/db.ts) ----------
@@ -244,6 +297,7 @@ export function ensureLocalSeeded(): Promise<void> {
         }
         await localMetaSet('seeded', true);
       }
+      await ensureStationId();
       await removeDummyVotersOnce();
       await localizeSeedCandidatePhotosOnce();
       await approveExistingPendingVotersOnce();
@@ -304,7 +358,7 @@ async function getConfig(): Promise<any> {
 async function getThreshold(): Promise<number> {
   await ensureLocalSeeded();
   const t = await localMetaGet('threshold');
-  return typeof t === 'number' && Number.isFinite(t) && t >= 0.6 && t <= 0.99 ? t : DEFAULT_THRESHOLD;
+  return typeof t === 'number' && Number.isFinite(t) ? clampThreshold(t) : DEFAULT_THRESHOLD;
 }
 
 // Strip PIN material from any config object before it leaves the device
@@ -478,6 +532,23 @@ async function handleLocalApiInner(
       return ok({ success: true });
     }
 
+    // ---- change officer PIN (before the admin gate: current PIN may
+    // arrive in the body instead of the x-admin-pin header) ----
+    if (method === 'POST' && path === '/admin/change-pin') {
+      const currentPin =
+        typeof body?.currentPin === 'string' && body.currentPin.trim() ? body.currentPin.trim() : pin.trim();
+      const newPin = typeof body?.newPin === 'string' ? body.newPin.trim() : '';
+      const pinCheck = await checkPin(currentPin);
+      if (pinCheck === 'blocked') return fail(429, 'Too many wrong PIN attempts. Try again in a few minutes.');
+      if (pinCheck !== 'ok') return fail(401, 'Current officer PIN is incorrect');
+      if (!/^\d{4,8}$/.test(newPin)) return fail(400, 'New PIN must be 4 to 8 digits');
+      const salt = randomHex(16);
+      await localMetaSet('pinSalt', salt);
+      await localMetaSet('pinHash', await hashPin(newPin, salt));
+      await addAudit('pin_change', 'Officer PIN changed');
+      return ok({ success: true });
+    }
+
     // ---- AI extraction needs the server (Gemini). Honest refusal. ----
     if (path === '/cnic/extract' || path === '/admin/candidates/extract-from-image') {
       return fail(
@@ -489,6 +560,7 @@ async function handleLocalApiInner(
     // ---- admin gate: everything under /admin + voter registry writes ----
     const needsAdmin =
       path.startsWith('/admin') ||
+      path === '/sync/votes' ||
       (method === 'GET' && path === '/voters') ||
       (method === 'POST' && path === '/voters/enroll') ||
       (method === 'DELETE' && path.startsWith('/voters/'));
@@ -498,29 +570,134 @@ async function handleLocalApiInner(
       if (pinCheck!=='ok') return fail(401, 'Admin authorization required: officer PIN missing or invalid');
     }
 
+    // ---- audit log / security status / embargo / sync ----
+    if (method === 'GET' && path === '/admin/audit-log') {
+      return ok({ entries: await getAuditLog() });
+    }
+    if (method === 'POST' && path === '/admin/audit-note') {
+      if (body?.action !== 'backup_export') return fail(400, "action must be 'backup_export'");
+      // GET /admin/export already logs backup_export; don't double-log
+      // when the client also notes the same export right after.
+      const entries = await getAuditLog();
+      const last = entries[0];
+      const justLogged = last && last.action === 'backup_export' && Date.now() - Date.parse(last.ts) < 15000;
+      if (!justLogged) await addAudit('backup_export', 'Backup exported by officer (client-side)');
+      return ok({ success: true });
+    }
+    if (method === 'GET' && path === '/admin/security-status') {
+      const config = await getConfig();
+      return ok({
+        defaultPinInUse: await isPinValid(DEFAULT_PIN),
+        resultsEmbargo: config.resultsEmbargo === true,
+        stationId: config.stationId || (await ensureStationId()),
+      });
+    }
+    if (method === 'POST' && path === '/admin/results-embargo') {
+      if (typeof body?.embargo !== 'boolean') return fail(400, 'embargo must be a boolean');
+      const config = await getConfig();
+      config.resultsEmbargo = body.embargo;
+      await localMetaSet('config', config);
+      await addAudit('embargo_toggle', body.embargo ? 'Public results embargoed' : 'Public results embargo lifted');
+      return ok({ success: true, resultsEmbargo: body.embargo, embargoed: body.embargo });
+    }
+    if (method === 'GET' && path === '/admin/sync-conflicts') {
+      const records = ((await localMetaGet('syncVotes')) as any[] | undefined) || [];
+      return ok({
+        conflicts: records.filter((r) => r.status === 'conflict'),
+        accepted: records.filter((r) => r.status === 'accepted'),
+      });
+    }
+    if (method === 'POST' && path === '/sync/votes') {
+      const stationId = body?.stationId;
+      const votes = body?.votes;
+      if (typeof stationId !== 'string' || !stationId.trim()) return fail(400, 'stationId is required');
+      if (!Array.isArray(votes) || votes.length > 1000) return fail(400, 'votes must be an array of at most 1000 votes');
+      for (const v of votes) {
+        if (
+          !v ||
+          typeof v.clientVoteId !== 'string' ||
+          !v.clientVoteId.trim() ||
+          typeof v.cnicHash !== 'string' ||
+          !/^[0-9a-f]{64}$/i.test(v.cnicHash) ||
+          typeof v.candidateId !== 'string' ||
+          !v.candidateId.trim() ||
+          typeof v.castAt !== 'string' ||
+          Number.isNaN(Date.parse(v.castAt))
+        ) {
+          return fail(400, 'each vote needs clientVoteId, cnicHash (SHA-256 hex of CNIC digits), candidateId and castAt');
+        }
+      }
+      const result = await castMutex(() => syncVotesLocal(stationId.trim(), votes));
+      return ok({ success: true, stationId: stationId.trim(), ...result });
+    }
+
+    // ---- officer override (stage safety, NOT a face bypass) ----
+    // PIN-gated by the admin gate above. For camera failure / face not
+    // matching / accessibility: the officer physically verifies the
+    // voter, picks them from the roll with a reason, and a normal
+    // single-use ballot token is issued. Clearly officer-verified,
+    // never face-verified, and always audit-logged.
+    if (method === 'POST' && path === '/admin/officer-override') {
+      const reasons = ['camera_failure', 'face_not_matching', 'accessibility'];
+      const reason = typeof body?.reason === 'string' ? body.reason.trim() : '';
+      if (!reasons.includes(reason)) return fail(400, `reason must be one of: ${reasons.join(', ')}`);
+      const voterId = Number(body?.voterId);
+      if (!Number.isInteger(voterId) || voterId <= 0) return fail(400, 'voterId is required');
+      if ((await getConfig()).isBallotLocked) return fail(403, 'Electoral ballot paper is locked');
+      const voter = (await getVoters()).find((v) => v.id === voterId);
+      if (!voter) return fail(404, 'Voter not found on the roll');
+      if (voter.approval_status !== 'approved') return fail(403, 'Voter is suspended/not approved — officer override refused');
+      if (voter.has_voted) return fail(403, 'Voter has already voted — officer override refused');
+      const ballotToken = issueBallotToken(voter.id);
+      await addAudit('officer_override', `Officer override for voter #${voter.id} (${voter.name}): ${reason} — officer-verified, NOT face-verified`);
+      return ok({
+        success: true,
+        officerVerified: true,
+        faceVerified: false,
+        reason,
+        voter: { id: voter.id, name: voter.name, photo: voter.photo, approval_status: voter.approval_status, has_voted: voter.has_voted },
+        ballotToken,
+      });
+    }
+
     // ---- admin config / threshold ----
     if (method === 'POST' && path === '/admin/threshold') {
       const threshold = body?.threshold;
-      if (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold < 0.6 || threshold > 0.99) {
-        return fail(400, 'Threshold must be a number between 0.6 and 0.99');
+      if (typeof threshold !== 'number' || !Number.isFinite(threshold)) {
+        return fail(400, 'Threshold must be a number (clamped to 0.70-0.92)');
       }
-      const rounded = Number(threshold.toFixed(2));
+      const previous = await getThreshold();
+      const rounded = clampThreshold(threshold);
       await localMetaSet('threshold', rounded);
+      if (rounded !== previous) await addAudit('threshold_change', `Match threshold ${previous} -> ${rounded}`);
       return ok({ success: true, threshold: rounded });
     }
     if (method === 'POST' && path === '/admin/config') {
       const config = await getConfig();
       const b = body || {};
+      const wasLocked = config.isBallotLocked === true;
+      const wasEmbargoed = config.resultsEmbargo === true;
       if (typeof b.title === 'string') config.title = b.title;
       if (typeof b.subtitle === 'string') config.subtitle = b.subtitle;
       if (typeof b.isBallotLocked === 'boolean' && b.isBallotLocked !== config.isBallotLocked) { config.isBallotLocked = b.isBallotLocked; ballotTokens.clear(); }
       if (typeof b.autoApprove === 'boolean') config.autoApprove = b.autoApprove;
-      if (typeof b.adminPin === 'string' && b.adminPin.trim().length >= 4) {
+      if (typeof b.resultsEmbargo === 'boolean') config.resultsEmbargo = b.resultsEmbargo;
+      let pinChanged = false;
+      if (typeof b.adminPin === 'string' && b.adminPin.trim()) {
+        if (!/^\d{4,8}$/.test(b.adminPin.trim())) return fail(400, 'New PIN must be 4 to 8 digits');
         const salt = randomHex(16);
         await localMetaSet('pinSalt', salt);
         await localMetaSet('pinHash', await hashPin(b.adminPin.trim(), salt));
+        pinChanged = true;
       }
       await localMetaSet('config', config);
+      if (typeof b.isBallotLocked === 'boolean' && b.isBallotLocked !== wasLocked) {
+        await addAudit('ballot_lock', b.isBallotLocked ? 'Ballot paper locked' : 'Ballot paper unlocked');
+      }
+      if (typeof b.resultsEmbargo === 'boolean' && b.resultsEmbargo !== wasEmbargoed) {
+        await addAudit('embargo_toggle', b.resultsEmbargo ? 'Public results embargoed' : 'Public results embargo lifted');
+      }
+      if (pinChanged) await addAudit('pin_change', 'Officer PIN changed');
       return ok({ success: true, config: publicConfig(config) });
     }
 
@@ -557,14 +734,17 @@ async function handleLocalApiInner(
         experience: typeof experience === 'string' && experience.trim() ? experience.trim() : undefined,
       };
       await localPut('candidates', candidate);
+      await addAudit('candidate_save', `Candidate saved: ${candidate.name} (${candidate.id})`);
       return ok({ success: true, candidate });
     }
     const candDelete = path.match(/^\/admin\/candidates\/(.+)$/);
     if (method === 'DELETE' && candDelete) {
       if ((await getConfig()).isBallotLocked) return fail(403, 'Electoral ballot paper is locked. Unlock to modify candidates.');
       const cid=decodeURIComponent(candDelete[1]);
-      if (!(await getCandidatesSorted()).some((c:any)=>c.id===cid)) return fail(404, `Candidate not found: ${cid}`);
+      const existingCand = (await getCandidatesSorted()).find((c:any)=>c.id===cid);
+      if (!existingCand) return fail(404, `Candidate not found: ${cid}`);
       await localDelete('candidates', cid);
+      await addAudit('candidate_delete', `Candidate deleted: ${existingCand.name} (${cid})`);
       return ok({ success: true, deletedId: decodeURIComponent(candDelete[1]) });
     }
     if (method === 'POST' && path === '/admin/candidates/reorder') {
@@ -577,6 +757,7 @@ async function handleLocalApiInner(
         const cand = candidates.find((c) => c.id === ids[i]);
         if (cand) await localPut('candidates', { ...cand, display_order: i + 1 });
       }
+      await addAudit('candidate_reorder', `Ballot paper reordered: ${ids.join(', ')}`);
       return ok({ success: true });
     }
 
@@ -608,6 +789,7 @@ async function handleLocalApiInner(
         );
       }
       await localDelete('voters', id);
+      await addAudit('voter_delete', `Voter #${id} deleted: ${voter.name}`);
       return ok({ success: true, deletedId: id });
     }
     const approveMatch = path.match(/^\/admin\/voters\/(\d+)\/approve$/);
@@ -622,17 +804,21 @@ async function handleLocalApiInner(
       voter.approval_status = status;
       voter.approved_at = status === 'approved' ? new Date().toISOString() : null;
       await localPut('voters', voter);
+      await addAudit(status === 'approved' ? 'voter_approve' : 'voter_suspend', `Voter #${voter.id} (${voter.name}) set to ${status}`);
       return ok({ success: true, voter: publicVoter(voter) });
     }
     if (method === 'POST' && path === '/admin/voters/bulk-approve') {
       const voters = await getVoters();
+      let approvedCount = 0;
       for (const voter of voters) {
         if (voter.approval_status === 'pending') {
           voter.approval_status = 'approved';
           voter.approved_at = new Date().toISOString();
           await localPut('voters', voter);
+          approvedCount++;
         }
       }
+      if (approvedCount > 0) await addAudit('voter_approve', `Bulk-approved ${approvedCount} pending voter(s)`);
       return ok({ success: true, message: 'All pending voters have been approved' });
     }
 
@@ -670,6 +856,7 @@ async function handleLocalApiInner(
       // before the reset must not be usable to vote in the fresh election.
       ballotTokens.clear();
       await localClear('ballots');
+      await localMetaSet('syncVotes', []);
       if (clearAll) {
         await localClear('voters');
       } else {
@@ -678,6 +865,7 @@ async function handleLocalApiInner(
           if (voter.has_voted) await localPut('voters', { ...voter, has_voted: false });
         }
       }
+      await addAudit('reset', clearAll ? 'Full reset: all voter and ballot data wiped' : 'Reset: ballots cleared, voters reset to not-voted');
       return ok({
         success: true,
         message: clearAll
@@ -688,6 +876,7 @@ async function handleLocalApiInner(
 
     // ---- data export / import (Device Mode only) ----
     if (method === 'GET' && path === '/admin/export') {
+      await addAudit('backup_export', 'Backup exported by officer');
       return ok({
         success: true,
         backup: {
@@ -700,6 +889,8 @@ async function handleLocalApiInner(
           candidates: await getCandidatesSorted(),
           voters: await getVoters(),
           ballots: await localGetAll('ballots'),
+          auditLog: await getAuditLog(),
+          syncVotes: ((await localMetaGet('syncVotes')) as any[] | undefined) || [],
         },
       });
     }
@@ -735,8 +926,12 @@ async function handleLocalApiInner(
       if (Object.keys(validated.config).length > 0) {
         const current = await getConfig();
         await localMetaSet('config', { ...current, ...validated.config });
+        if (validated.config.stationId) await localMetaSet('stationId', validated.config.stationId);
       }
       if (validated.threshold !== undefined) await localMetaSet('threshold', validated.threshold);
+      if (validated.auditLog !== undefined) await localMetaSet('auditLog', validated.auditLog);
+      if (validated.syncVotes !== undefined) await localMetaSet('syncVotes', validated.syncVotes);
+      await addAudit('backup_import', 'Backup restored by officer');
       return ok({ success: true, message: 'Backup restored on this device.' });
     }
 
@@ -756,6 +951,8 @@ interface ValidatedBackup {
   ballots: any[];
   config: Record<string, any>;
   threshold?: number;
+  auditLog?: AuditLogEntry[];
+  syncVotes?: any[];
 }
 
 const DUPLICATE_FACE_THRESHOLD = 0.94;
@@ -863,13 +1060,13 @@ function validateBackup(backup: any): ValidatedBackup {
     }
   }
 
-  // ---- threshold: 0.6–0.99 only (NaN and anything outside is rejected) ----
+  // ---- threshold: must be a finite number; clamped to 0.70-0.92 ----
   let threshold: number | undefined;
   if (backup.threshold !== undefined) {
-    if (typeof backup.threshold !== 'number' || !Number.isFinite(backup.threshold) || backup.threshold < 0.6 || backup.threshold > 0.99) {
-      throw new Error('Invalid backup file: threshold must be a number between 0.6 and 0.99');
+    if (typeof backup.threshold !== 'number' || !Number.isFinite(backup.threshold)) {
+      throw new Error('Invalid backup file: threshold must be a number');
     }
-    threshold = Number(backup.threshold.toFixed(2));
+    threshold = clampThreshold(backup.threshold);
   }
 
   // ---- config: allowlist only. adminPin and every unknown key are
@@ -882,6 +1079,10 @@ function validateBackup(backup: any): ValidatedBackup {
     if (typeof backup.config.subtitle === 'string') config.subtitle = backup.config.subtitle;
     if (typeof backup.config.isBallotLocked === 'boolean') config.isBallotLocked = backup.config.isBallotLocked;
     if (typeof backup.config.autoApprove === 'boolean') config.autoApprove = backup.config.autoApprove;
+    if (typeof backup.config.resultsEmbargo === 'boolean') config.resultsEmbargo = backup.config.resultsEmbargo;
+    if (typeof backup.config.stationId === 'string' && /^FV-[A-Z0-9]{6}$/.test(backup.config.stationId)) {
+      config.stationId = backup.config.stationId;
+    }
   }
 
   // Tamper check: a backup whose ballots carry chain hashes must verify.
@@ -891,8 +1092,38 @@ function validateBackup(backup: any): ValidatedBackup {
     for (const k of ['receipt_hash','prev_hash','chain_hash']) {
       if (b[k] !== undefined && !/^[0-9a-f]{64}$/.test(b[k])) throw new Error(`Invalid backup file: ballot ${k} is malformed`);
     }
+    if (b.receipt_nonce !== undefined && b.receipt_nonce !== null && !/^[0-9a-f]+$/i.test(String(b.receipt_nonce))) {
+      throw new Error('Invalid backup file: ballot receipt_nonce is malformed');
+    }
   }
-  return { voters: backup.voters, candidates: backup.candidates, ballots, config, threshold };
+
+  // ---- auditLog: optional; restored capped at 500, chronological ----
+  let auditLog: AuditLogEntry[] | undefined;
+  if (backup.auditLog !== undefined) {
+    if (!Array.isArray(backup.auditLog)) throw new Error('Invalid backup file: auditLog must be an array when present');
+    const entries = backup.auditLog
+      .filter((e: any) => isRecord(e) && typeof e.action === 'string')
+      .map((e: any, i: number) => ({
+        id: typeof e.id === 'number' && Number.isInteger(e.id) ? e.id : i + 1,
+        ts: typeof e.ts === 'string' ? e.ts : new Date().toISOString(),
+        action: String(e.action).slice(0, 100),
+        detail: typeof e.detail === 'string' ? e.detail.slice(0, 500) : '',
+      }));
+    // Export is newest-first with real ids: sort back to chronological.
+    entries.sort((a: AuditLogEntry, b: AuditLogEntry) => a.id - b.id);
+    auditLog = entries.slice(-AUDIT_LOG_CAP);
+  }
+  let syncVotes: any[] | undefined;
+  if (backup.syncVotes !== undefined) {
+    if (!Array.isArray(backup.syncVotes)) throw new Error('Invalid backup file: syncVotes must be an array when present');
+    const seen = new Set<string>();
+    syncVotes = backup.syncVotes.filter((r: any) => {
+      if (!isRecord(r) || typeof r.clientVoteId !== 'string' || seen.has(r.clientVoteId)) return false;
+      seen.add(r.clientVoteId);
+      return true;
+    });
+  }
+  return { voters: backup.voters, candidates: backup.candidates, ballots, config, threshold, auditLog, syncVotes };
 }
 
 // ---------- enrollment (mirrors server duplicate rules) ----------
@@ -1001,6 +1232,7 @@ async function enroll(b: any): Promise<LocalApiResult> {
   };
   const id = await localAdd('voters', voter);
   voter.id = id;
+  await addAudit('enroll', `Voter #${id} enrolled: ${voter.name}`);
   return ok({ success: true, voter: publicVoter(voter) }, 201);
 }
 
@@ -1126,7 +1358,10 @@ async function cast(b: any): Promise<LocalApiResult> {
   await ensureBallotChain();
   const chained = (await localGetAll<any>('ballots')).sort((a,b)=>a.id-b.id);
   const prevHash = chained.length ? chained[chained.length-1].chain_hash : BALLOT_GENESIS_HASH;
-  const receiptHash = await sha256Hex(`${ballotId}:${matched.name}:${castAt}`);
+  // Salted receipt: SHA-256(ballotId:choice:castAt:randomNonce). The
+  // nonce is stored internally and never exposed via receipt/results APIs.
+  const receiptNonce = randomHex(16);
+  const receiptHash = await sha256Hex(`${ballotId}:${matched.name}:${castAt}:${receiptNonce}`);
   const chainHash = await ballotChainHash(prevHash, ballotId, matched.name, castAt, receiptHash);
 
   // ONE transaction for all three writes: ballot insert (with its
@@ -1134,7 +1369,7 @@ async function cast(b: any): Promise<LocalApiResult> {
   // does — a crash between them can no longer leave a counted ballot
   // for a voter still marked not-voted, or vice versa.
   await localTransaction(['ballots', 'voters'], async (txStores) => {
-    await txStores.ballots.put({ id: ballotId, choice: matched.name, cast_at: castAt, receipt_hash: receiptHash, prev_hash: prevHash, chain_hash: chainHash });
+    await txStores.ballots.put({ id: ballotId, choice: matched.name, cast_at: castAt, receipt_hash: receiptHash, receipt_nonce: receiptNonce, prev_hash: prevHash, chain_hash: chainHash });
     await txStores.voters.put({ ...voter, has_voted: true });
   });
 
@@ -1221,17 +1456,23 @@ async function computePublicResults(): Promise<any> {
     return { cand, votes };
   });
   const maxVotes = raw.reduce((m, r) => Math.max(m, r.votes), -1);
+  // Results embargo: candidate list + integrity stay, every count is 0.
+  // Admin stats are unaffected.
+  const embargoed = config.resultsEmbargo === true;
 
   return {
     title: config.title || DEFAULT_CONFIG.title,
     subtitle: config.subtitle || DEFAULT_CONFIG.subtitle,
     constituency: 'NA-127 (Lahore-XI)',
     pollingStation: 'Polling Station #42, Govt. Model High School',
-    totalVotesCast,
-    unmatchedVotes,
+    totalVotesCast: embargoed ? 0 : totalVotesCast,
+    totalVotes: embargoed ? 0 : totalVotesCast,
+    embargoed,
+    unmatchedVotes: embargoed ? 0 : unmatchedVotes,
     totalRegistered: voters.length,
-    turnoutPercentage:
-      voters.length > 0 ? Number(((totalVotesCast / voters.length) * 100).toFixed(1)) : 0,
+    turnoutPercentage: embargoed
+      ? 0
+      : voters.length > 0 ? Number(((totalVotesCast / voters.length) * 100).toFixed(1)) : 0,
     candidates: raw.map(({ cand, votes }) => ({
       id: cand.id,
       name: cand.name,
@@ -1241,9 +1482,9 @@ async function computePublicResults(): Promise<any> {
       sign_icon: cand.sign_icon,
       photo_url: cand.photo_url,
       display_order: cand.display_order,
-      votes,
-      percentage: totalVotesCast > 0 ? Number(((votes / totalVotesCast) * 100).toFixed(1)) : 0,
-      isLeading: votes === maxVotes && votes > 0,
+      votes: embargoed ? 0 : votes,
+      percentage: embargoed ? 0 : totalVotesCast > 0 ? Number(((votes / totalVotesCast) * 100).toFixed(1)) : 0,
+      isLeading: !embargoed && votes === maxVotes && votes > 0,
       education: cand.education,
       profession: cand.profession,
       age: cand.age,
@@ -1253,6 +1494,113 @@ async function computePublicResults(): Promise<any> {
     integrity: await verifyBallotRows(ballots),
     lastUpdated: new Date().toISOString(),
   };
+}
+
+
+// ---------- central sync (mirror of server syncVotes) ----------
+// Accepts each CNIC once: a vote whose cnicHash matches a voter who
+// already voted here, or a previously accepted synced vote, is recorded
+// as a conflict and NOT counted. Idempotent by clientVoteId.
+async function syncVotesLocal(stationId: string, votes: any[]): Promise<any> {
+  const candidates = await getCandidatesSorted();
+  const voters = await getVoters();
+  const records: any[] = ((await localMetaGet('syncVotes')) as any[] | undefined) || [];
+  const byClientId = new Map<string, any>(records.map((r) => [r.clientVoteId, r]));
+  const acceptedCnicHashes = new Set<string>(
+    records.filter((r) => r.status === 'accepted').map((r) => String(r.cnicHash).toLowerCase())
+  );
+  const voterByCnicHash = new Map<string, any>();
+  for (const voter of voters) {
+    const digits = normaliseCnic(voter.cnic);
+    if (digits) voterByCnicHash.set(await sha256Hex(digits), voter);
+  }
+  const receivedAt = new Date().toISOString();
+  const accepted: any[] = [];
+  const conflicts: any[] = [];
+  const results: any[] = [];
+  const auditEvents: { action: string; detail: string }[] = [];
+
+  for (const vote of votes) {
+    const clientVoteId = String(vote.clientVoteId);
+    const cnicHash = String(vote.cnicHash || '').toLowerCase();
+    const candidateId = String(vote.candidateId || '');
+    const castAt = new Date(vote.castAt).toISOString();
+
+    const prior = byClientId.get(clientVoteId);
+    if (prior) {
+      const entry = { ...prior, duplicate: true };
+      results.push(entry);
+      (prior.status === 'accepted' ? accepted : conflicts).push(entry);
+      continue;
+    }
+
+    const candidate =
+      candidates.find((c: any) => c.id === candidateId) ||
+      candidates.find((c: any) => c.name.toLowerCase() === candidateId.trim().toLowerCase());
+    const matchedVoter = voterByCnicHash.get(cnicHash);
+
+    let status: 'accepted' | 'conflict' = 'accepted';
+    let reason: string | undefined;
+    if (!candidate) {
+      status = 'conflict';
+      reason = 'unknown_candidate';
+    } else if ((matchedVoter && matchedVoter.has_voted) || acceptedCnicHashes.has(cnicHash)) {
+      status = 'conflict';
+      reason = 'already_voted';
+    }
+
+    let ballotId: number | undefined;
+    if (status === 'accepted' && candidate) {
+      await ensureBallotChain();
+      const chained = (await localGetAll<any>('ballots')).sort((a, b) => a.id - b.id);
+      ballotId = chained.reduce((max, b) => Math.max(max, typeof b.id === 'number' ? b.id : 0), 0) + 1;
+      const prevHash = chained.length ? chained[chained.length - 1].chain_hash : BALLOT_GENESIS_HASH;
+      const receiptNonce = randomHex(16);
+      const receiptHash = await sha256Hex(`${ballotId}:${candidate.name}:${castAt}:${receiptNonce}`);
+      const chainHash = await ballotChainHash(prevHash, ballotId, candidate.name, castAt, receiptHash);
+      await localTransaction(['ballots', 'voters'], async (txStores) => {
+        await txStores.ballots.put({
+          id: ballotId,
+          choice: candidate.name,
+          cast_at: castAt,
+          receipt_hash: receiptHash,
+          receipt_nonce: receiptNonce,
+          prev_hash: prevHash,
+          chain_hash: chainHash,
+        });
+        if (matchedVoter) await txStores.voters.put({ ...matchedVoter, has_voted: true });
+      });
+      if (matchedVoter) matchedVoter.has_voted = true;
+      acceptedCnicHashes.add(cnicHash);
+    }
+
+    const record: any = {
+      clientVoteId,
+      stationId,
+      cnicHash,
+      candidateId,
+      castAt,
+      status,
+      ...(reason ? { reason } : {}),
+      ...(ballotId !== undefined ? { ballotId } : {}),
+      receivedAt,
+    };
+    records.push(record);
+    byClientId.set(clientVoteId, record);
+    results.push(record);
+    (status === 'accepted' ? accepted : conflicts).push(record);
+    auditEvents.push({
+      action: status === 'accepted' ? 'sync_accepted' : 'sync_conflict',
+      detail:
+        status === 'accepted'
+          ? `Sync vote ${clientVoteId} from ${stationId} accepted as ballot #${ballotId}`
+          : `Sync vote ${clientVoteId} from ${stationId} conflict: ${reason}`,
+    });
+  }
+
+  await localMetaSet('syncVotes', records);
+  for (const event of auditEvents) await addAudit(event.action, event.detail);
+  return { accepted, conflicts, results };
 }
 
 // Cross-tab serialisation: in-tab mutexes cannot stop two tabs casting

@@ -23,6 +23,16 @@ import {
   setConfigValue,
   verifyAdminPin,
   verifyBallotChain,
+  addAuditLog,
+  getAuditLog,
+  changeAdminPin,
+  getSecurityStatus,
+  setResultsEmbargo,
+  syncVotes,
+  getSyncRecords,
+  exportBackup,
+  importBackup,
+  clampThreshold,
 } from './db.ts';
 import { extractCandidateFromImage, extractCNICFromImage } from './geminiService.ts';
 
@@ -44,7 +54,7 @@ async function ensureThresholdLoaded(): Promise<void> {
     thresholdLoadPromise = (async () => {
       const stored = await getConfigValue('matchThreshold');
       const parsed = stored ? Number(stored) : NaN;
-      if (Number.isFinite(parsed) && parsed >= 0.6 && parsed <= 0.99) matchingThreshold = parsed;
+      if (Number.isFinite(parsed)) matchingThreshold = clampThreshold(parsed);
       thresholdLoaded = true;
     })().catch(() => {
       // Keep the default; a later request retries the load.
@@ -139,8 +149,214 @@ router.post('/admin/verify', async (req: Request, res: Response) => {
   res.json({ success: true });
 });
 
+// Change officer PIN. Registered BEFORE the admin gate because the
+// current PIN may arrive in the body ({currentPin, newPin}) instead of
+// the x-admin-pin header; either way it is verified here, with the same
+// brute-force guard. New PIN must be 4-8 digits; old PIN stops working.
+router.post('/admin/change-pin', async (req: Request, res: Response) => {
+  const ip = req.ip || 'unknown';
+  if (pinVerifyBlocked(ip)) {
+    res.status(429).json({ error: 'Too many wrong PIN attempts. Try again in a few minutes.' });
+    return;
+  }
+  const currentPin =
+    typeof req.body?.currentPin === 'string' && req.body.currentPin.trim()
+      ? req.body.currentPin.trim()
+      : (req.header('x-admin-pin') || '').trim();
+  const newPin = typeof req.body?.newPin === 'string' ? req.body.newPin.trim() : '';
+  try {
+    await changeAdminPin(currentPin, newPin);
+    clearPinFailures(ip);
+    res.json({ success: true });
+  } catch (err: any) {
+    if (err?.status === 401) recordPinFailure(ip);
+    res.status(err?.status || 400).json({ error: err?.message || 'Failed to change PIN' });
+  }
+});
+
 // Every /admin/* route registered after this line requires the officer PIN.
 router.use('/admin', requireAdmin);
+
+// Officer audit log (newest first, capped at 500).
+router.get('/admin/audit-log', async (_req: Request, res: Response) => {
+  try {
+    res.json({ entries: await getAuditLog() });
+  } catch {
+    res.status(500).json({ error: 'Failed to fetch audit log' });
+  }
+});
+
+// Record a client-side officer action (backup export happens in the
+// browser). Only allowlisted actions can be noted this way.
+router.post('/admin/audit-note', async (req: Request, res: Response) => {
+  const action = req.body?.action;
+  if (action !== 'backup_export') {
+    res.status(400).json({ error: "action must be 'backup_export'" });
+    return;
+  }
+  try {
+    // GET /admin/export already logs backup_export; if the client also
+    // notes it right after, don't double-log the same export.
+    const entries = await getAuditLog();
+    const last = entries[0];
+    const justLogged =
+      last && last.action === 'backup_export' && Date.now() - Date.parse(last.ts) < 15000;
+    if (!justLogged) await addAuditLog('backup_export', 'Backup exported by officer (client-side)');
+    res.json({ success: true });
+  } catch {
+    res.status(500).json({ error: 'Failed to record audit note' });
+  }
+});
+
+router.get('/admin/security-status', async (_req: Request, res: Response) => {
+  try {
+    res.json(await getSecurityStatus());
+  } catch {
+    res.status(500).json({ error: 'Failed to fetch security status' });
+  }
+});
+
+router.post('/admin/results-embargo', async (req: Request, res: Response) => {
+  const embargo = req.body?.embargo;
+  if (typeof embargo !== 'boolean') {
+    res.status(400).json({ error: 'embargo must be a boolean' });
+    return;
+  }
+  try {
+    await setResultsEmbargo(embargo);
+    res.json({ success: true, resultsEmbargo: embargo, embargoed: embargo });
+  } catch {
+    res.status(500).json({ error: 'Failed to update results embargo' });
+  }
+});
+
+router.get('/admin/sync-conflicts', async (_req: Request, res: Response) => {
+  try {
+    res.json(await getSyncRecords());
+  } catch {
+    res.status(500).json({ error: 'Failed to fetch sync records' });
+  }
+});
+
+// Officer override (stage safety, NOT a face bypass). PIN-gated by
+// requireAdmin above. Camera failure / face not matching / accessibility:
+// officer physically verifies the voter, picks them from the roll with a
+// reason, normal single-use ballot token issued. Officer-verified, never
+// face-verified, always audit-logged.
+router.post('/admin/officer-override', async (req: Request, res: Response) => {
+  const reasons = ['camera_failure', 'face_not_matching', 'accessibility'];
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  if (!reasons.includes(reason)) {
+    res.status(400).json({ error: `reason must be one of: ${reasons.join(', ')}` });
+    return;
+  }
+  const voterId = Number(req.body?.voterId);
+  if (!Number.isInteger(voterId) || voterId <= 0) {
+    res.status(400).json({ error: 'voterId is required' });
+    return;
+  }
+  try {
+    if ((await getElectionConfig()).isBallotLocked) {
+      res.status(403).json({ error: 'Electoral ballot paper is locked' });
+      return;
+    }
+    const voter = (await getAllVoters()).find((v) => v.id === voterId);
+    if (!voter) {
+      res.status(404).json({ error: 'Voter not found on the roll' });
+      return;
+    }
+    if (voter.approval_status !== 'approved') {
+      res.status(403).json({ error: 'Voter is suspended/not approved — officer override refused' });
+      return;
+    }
+    if (voter.has_voted) {
+      res.status(403).json({ error: 'Voter has already voted — officer override refused' });
+      return;
+    }
+    const ballotToken = issueBallotToken(voter.id);
+    await addAuditLog('officer_override', `Officer override for voter #${voter.id} (${voter.name}): ${reason} — officer-verified, NOT face-verified`);
+    res.json({
+      success: true,
+      officerVerified: true,
+      faceVerified: false,
+      reason,
+      voter: { id: voter.id, name: voter.name, photo: voter.photo, approval_status: voter.approval_status, has_voted: voter.has_voted },
+      ballotToken,
+    });
+  } catch {
+    res.status(500).json({ error: 'Officer override failed' });
+  }
+});
+
+// Backup export/import (officer PIN). Export includes auditLog; import
+// restores it. PIN material is never in a backup.
+router.get('/admin/export', async (_req: Request, res: Response) => {
+  try {
+    res.json({ success: true, backup: await exportBackup() });
+  } catch (err: any) {
+    res.status(500).json({ error: 'Failed to export backup' });
+  }
+});
+
+router.post('/admin/import', async (req: Request, res: Response) => {
+  try {
+    if ((await getElectionConfig()).isBallotLocked) {
+      res.status(403).json({ error: 'Electoral ballot paper is locked — unlock before importing a backup' });
+      return;
+    }
+    await importBackup(req.body?.backup);
+    ballotTokens.clear();
+    // Imported threshold takes effect immediately.
+    const stored = await getConfigValue('matchThreshold');
+    const parsed = stored ? Number(stored) : NaN;
+    if (Number.isFinite(parsed)) {
+      matchingThreshold = clampThreshold(parsed);
+      thresholdLoaded = true;
+    }
+    res.json({ success: true, message: 'Backup restored.' });
+  } catch (err: any) {
+    res.status(err?.status || 400).json({ error: err?.message || 'Failed to import backup' });
+  }
+});
+
+// Central sync: a station pushes votes cast offline. Officer PIN required.
+router.post('/sync/votes', requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const stationId = req.body?.stationId;
+    const votes = req.body?.votes;
+    if (typeof stationId !== 'string' || !stationId.trim()) {
+      res.status(400).json({ error: 'stationId is required' });
+      return;
+    }
+    if (!Array.isArray(votes) || votes.length > 1000) {
+      res.status(400).json({ error: 'votes must be an array of at most 1000 votes' });
+      return;
+    }
+    for (const v of votes) {
+      if (
+        !v ||
+        typeof v.clientVoteId !== 'string' ||
+        !v.clientVoteId.trim() ||
+        typeof v.cnicHash !== 'string' ||
+        !/^[0-9a-f]{64}$/i.test(v.cnicHash) ||
+        typeof v.candidateId !== 'string' ||
+        !v.candidateId.trim() ||
+        typeof v.castAt !== 'string' ||
+        Number.isNaN(Date.parse(v.castAt))
+      ) {
+        res.status(400).json({
+          error: 'each vote needs clientVoteId, cnicHash (SHA-256 hex of CNIC digits), candidateId and castAt',
+        });
+        return;
+      }
+    }
+    const result = await syncVotes(stationId.trim(), votes);
+    res.json({ success: true, stationId: stationId.trim(), ...result });
+  } catch (err: any) {
+    console.error('Sync error:', err);
+    res.status(500).json({ error: 'Failed to sync votes' });
+  }
+});
 
 // ============================================================
 // ONE-TIME BALLOT TOKENS — a successful biometric match issues a
@@ -223,6 +439,9 @@ router.post('/cnic/extract', requireAdmin, async (req: Request, res: Response) =
     }
 
     const extracted = await extractCNICFromImage(imageBase64, mimeType || 'image/jpeg');
+    // A scan NEVER marks a voter NADRA-verified: that flag is set only by
+    // an explicit officer field at enrolment.
+    if (extracted && typeof extracted === 'object') (extracted as any).nadra_verified = false;
     res.json({
       success: true,
       data: extracted,
@@ -258,16 +477,21 @@ router.get('/config', async (_req: Request, res: Response) => {
 router.post('/admin/threshold', async (req: Request, res: Response) => {
   try {
     const threshold = req.body?.threshold;
-    if (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold < 0.6 || threshold > 0.99) {
-      res.status(400).json({ error: 'Threshold must be a number between 0.6 and 0.99' });
+    if (typeof threshold !== 'number' || !Number.isFinite(threshold)) {
+      res.status(400).json({ error: 'Threshold must be a number (clamped to 0.70-0.92)' });
       return;
     }
-    matchingThreshold = Number(threshold.toFixed(2));
+    await ensureThresholdLoaded();
+    const previous = matchingThreshold;
+    matchingThreshold = clampThreshold(threshold);
     thresholdLoaded = true;
     try {
       await setConfigValue('matchThreshold', String(matchingThreshold));
     } catch {
       /* in-memory value still applies for this run */
+    }
+    if (matchingThreshold !== previous) {
+      await addAuditLog('threshold_change', `Match threshold ${previous} -> ${matchingThreshold}`);
     }
     res.json({ success: true, threshold: matchingThreshold });
   } catch (err: any) {
@@ -280,14 +504,30 @@ router.post('/admin/config', async (req: Request, res: Response) => {
   try {
     const body = req.body || {};
     const updates: Record<string, unknown> = {};
+    const before = await getElectionConfig();
     if (typeof body.title === 'string') updates.title = body.title;
     if (typeof body.subtitle === 'string') updates.subtitle = body.subtitle;
     if (typeof body.isBallotLocked === 'boolean') updates.isBallotLocked = body.isBallotLocked;
     if (typeof body.autoApprove === 'boolean') updates.autoApprove = body.autoApprove;
-    if (typeof body.adminPin === 'string' && body.adminPin.trim().length >= 4) {
-      updates.adminPin = body.adminPin;
+    if (typeof body.resultsEmbargo === 'boolean') updates.resultsEmbargo = body.resultsEmbargo;
+    if (typeof body.adminPin === 'string' && body.adminPin.trim()) {
+      // Legacy PIN-via-config path keeps working but under change-pin
+      // rules: 4-8 digits, salted hash, audit-logged.
+      if (!/^\d{4,8}$/.test(body.adminPin.trim())) {
+        res.status(400).json({ error: 'New PIN must be 4 to 8 digits' });
+        return;
+      }
+      updates.adminPin = body.adminPin.trim();
     }
     const updated = await updateElectionConfig(updates as any);
+    if (typeof body.isBallotLocked === 'boolean' && body.isBallotLocked !== before.isBallotLocked) {
+      await addAuditLog('ballot_lock', body.isBallotLocked ? 'Ballot paper locked' : 'Ballot paper unlocked');
+      if (body.isBallotLocked) ballotTokens.clear();
+    }
+    if (typeof body.resultsEmbargo === 'boolean' && body.resultsEmbargo !== before.resultsEmbargo) {
+      await addAuditLog('embargo_toggle', body.resultsEmbargo ? 'Public results embargoed' : 'Public results embargo lifted');
+    }
+    if (updates.adminPin) await addAuditLog('pin_change', 'Officer PIN changed');
     const { adminPin: _pin, ...safeConfig } = updated;
     res.json({ success: true, config: safeConfig });
   } catch (err: any) {

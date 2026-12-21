@@ -70,6 +70,10 @@ export interface PublicElectionResults {
   constituency: string;
   pollingStation: string;
   totalVotesCast: number;
+  /** Alias of totalVotesCast (0 while results are embargoed). */
+  totalVotes?: number;
+  /** True while the officer has embargoed public results: counts hidden. */
+  embargoed?: boolean;
   totalRegistered: number;
   turnoutPercentage: number;
   /** Ballots whose choice matches no candidate on the ballot paper. */
@@ -93,6 +97,39 @@ export interface ElectionConfig {
   autoApprove: boolean;
   adminPin?: string; // never sent by the server anymore; kept optional for legacy shapes
   threshold?: number;
+  /** Officer embargo: public results hide all vote counts while true. */
+  resultsEmbargo?: boolean;
+  /** Persisted station identity, generated once (e.g. FV-XXXXXX). */
+  stationId?: string;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  ts: string;
+  action: string;
+  detail: string;
+}
+
+export interface SecurityStatus {
+  defaultPinInUse: boolean;
+  resultsEmbargo: boolean;
+  stationId: string;
+}
+
+export interface SyncVoteInput {
+  clientVoteId: string;
+  /** SHA-256 hex of the voter's CNIC digits only. */
+  cnicHash: string;
+  candidateId: string;
+  castAt: string;
+}
+
+export interface SyncVoteRecord extends SyncVoteInput {
+  stationId: string;
+  status: 'accepted' | 'conflict';
+  reason?: string;
+  ballotId?: number;
+  receivedAt: string;
 }
 
 export interface BallotStats {
