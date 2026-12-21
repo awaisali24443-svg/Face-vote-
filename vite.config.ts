@@ -33,7 +33,7 @@ export default defineConfig(() => {
       expressApiPlugin(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['favicon.svg', 'apple-touch-icon.png', 'icon.svg', 'face-api.min.js'],
+        includeAssets: ['favicon.svg', 'icon.svg', 'face-api.min.js'],
         manifest: {
           id: base,
           name: 'FaceVote — Biometric Election Kiosk',
@@ -68,6 +68,7 @@ export default defineConfig(() => {
             },
           ],
         },
+        includeManifestIcons: false,
         workbox: {
           // Pre-cache the complete app shell AND the face-recognition model
           // files. The model shards have no file extension, so `models/*` is
