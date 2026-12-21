@@ -11,6 +11,7 @@ let dbInstance: Database | null = null;
 let sqlCtor: any = null;
 let lastPersisted: Buffer | null = null;
 let initPromise: Promise<Database> | null = null;
+let corruptRefusal: string | null = null;
 
 export interface VoterRecord {
   id: number;
@@ -211,6 +212,10 @@ const DEFAULT_CANDIDATES: CandidateRecord[] = [
 ];
 
 export async function getDb(): Promise<Database> {
+  // Once a corrupt DB is preserved, refuse for the life of the process:
+  // the corrupt file has been renamed away, so a retry would otherwise
+  // silently start a fresh election with the default PIN.
+  if (corruptRefusal) throw new Error(corruptRefusal);
   if (dbInstance) return dbInstance;
   if (initPromise) return initPromise;
 
@@ -224,11 +229,13 @@ export async function getDb(): Promise<Database> {
     if (fs.existsSync(DB_FILE)) {
       try {
         const fileBuffer = fs.readFileSync(DB_FILE);
-        dbInstance = new SQL.Database(fileBuffer);
-        // Probe the file: sql.js may accept a corrupt header lazily, so a
-        // query is the real test that the database is readable.
-        dbInstance.exec(`SELECT name FROM sqlite_master LIMIT 1`);
-        const ic=dbInstance.exec(`PRAGMA integrity_check`); const icv=ic[0]?.values[0]?.[0]; if (icv && icv!=='ok') throw new Error(`SQLite integrity_check failed: ${icv}`);
+        // Probe into a LOCAL handle first: assigning dbInstance before the
+        // probe meant a corrupt DB was served from the next request on.
+        const probe = new SQL.Database(fileBuffer);
+        probe.exec(`SELECT name FROM sqlite_master LIMIT 1`);
+        const ic=probe.exec(`PRAGMA integrity_check`); const icv=ic[0]?.values[0]?.[0]; if (icv && icv!=='ok') throw new Error(`SQLite integrity_check failed: ${icv}`);
+        dbInstance = probe;
+        lastPersisted = fileBuffer;
       } catch (err) {
         // Never silently wipe a corrupt database: preserve it for forensic
         // recovery and only then start fresh.
@@ -247,7 +254,8 @@ export async function getDb(): Promise<Database> {
             renameErr
           );
         }
-        throw new Error(`FaceVote database is corrupt and was preserved at ${corruptPath}. Restore a backup before starting — refusing to start a fresh election with the default PIN.`);
+        corruptRefusal = `FaceVote database is corrupt and was preserved at ${corruptPath}. Restore a backup before starting — refusing to start a fresh election with the default PIN.`;
+        throw new Error(corruptRefusal);
       }
     } else {
       dbInstance = new SQL.Database();
@@ -365,7 +373,12 @@ export async function getDb(): Promise<Database> {
     // in cast (id) order. Only rows missing chain data are filled; a row
     // that already has hashes is never rewritten here.
     try {
-      const rowsRes = dbInstance.exec(`SELECT id, choice, cast_at, receipt_hash, prev_hash, chain_hash FROM ballots ORDER BY id ASC`);
+      // One-time backfill only (local-backend parity): re-hashing on every
+      // boot would legitimise a tampered ballot whose hashes were stripped.
+      dbInstance.run(`CREATE TABLE IF NOT EXISTS election_config (key TEXT PRIMARY KEY, value TEXT)`);
+      const marker = dbInstance.exec(`SELECT value FROM election_config WHERE key='chainBackfilledV1'`);
+      const alreadyBackfilled = !!(marker.length && marker[0].values.length);
+      const rowsRes = alreadyBackfilled ? [] : dbInstance.exec(`SELECT id, choice, cast_at, receipt_hash, prev_hash, chain_hash FROM ballots ORDER BY id ASC`);
       const rows = rowsRes.length && rowsRes[0].values ? rowsRes[0].values : [];
       let prev = BALLOT_GENESIS_HASH;
       for (const r of rows) {
@@ -378,7 +391,8 @@ export async function getDb(): Promise<Database> {
           prev = chain;
         } else { prev = r[5] as string; }
       }
-    } catch {}
+      dbInstance.run(`INSERT OR REPLACE INTO election_config (key, value) VALUES ('chainBackfilledV1','1')`);
+    } catch (e) { console.error('Ballot chain backfill failed:', e); }
     try {
       dbInstance.run(`CREATE UNIQUE INDEX IF NOT EXISTS idx_voters_cnic_unique ON voters(cnic) WHERE cnic IS NOT NULL;`);
     } catch {}
@@ -502,6 +516,9 @@ export async function getDb(): Promise<Database> {
     return dbInstance;
   })();
 
+  // A failed init must not poison later calls: clear the rejected promise
+  // so the next request retries (and re-refuses a corrupt DB) honestly.
+  initPromise.catch(() => { initPromise = null; dbInstance = null; });
   return initPromise;
 }
 
@@ -841,6 +858,8 @@ export async function bulkApprovePending(): Promise<{ approvedCount: number }> {
 
 export async function deleteVoter(id: number): Promise<void> {
   const db = await getDb();
+  const cfg = await getElectionConfig();
+  if (cfg.isBallotLocked) throw new Error('Electoral ballot paper is locked — unlock before deleting voters');
   const exists = db.exec(`SELECT id, has_voted FROM voters WHERE id = ?`, [id]);
   if (!exists.length || !exists[0].values || !exists[0].values.length) {
     throw new Error(`Voter with ID #${id} not found in database`);

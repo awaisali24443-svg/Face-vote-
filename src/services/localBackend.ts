@@ -536,6 +536,10 @@ async function handleLocalApiInner(
       const existingCands = await getCandidatesSorted();
       const dupName = existingCands.find((c:any)=>c.name.toLowerCase()===name.trim().toLowerCase() && c.id !== (id||''));
       if (dupName) return fail(409, `Candidate name already exists: ${dupName.name}`);
+      // Ballots store the candidate NAME: renaming an existing candidate
+      // would orphan every vote already cast for them (server parity).
+      const sameId = id ? existingCands.find((c:any)=>c.id===id) : null;
+      if (sameId && sameId.name !== name.trim()) return fail(409, 'Candidate name cannot be changed after creation — cast votes are recorded under this name. Add a new candidate instead.');
       const candidate = {
         id: id || `cand-${Date.now()}`,
         name: name.trim(),

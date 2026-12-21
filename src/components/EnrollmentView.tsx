@@ -929,7 +929,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                   type="text"
                   value={fatherName}
                   onChange={(e) => setFatherName(e.target.value)}
-                  placeholder="e.g. Dr. Arthur Vance, Abdul Rehman"
+                  placeholder="e.g. Abdul Rehman"
                   className={`w-full px-4 py-3 rounded-xl border font-mono text-sm focus:outline-none transition ${
                     isLight
                       ? 'bg-slate-50 border-slate-300 text-slate-900 placeholder-slate-400 focus:border-cyan-600'
@@ -1322,9 +1322,9 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                       />
                       <span>
                         {faceCount === 1 && fullFaceValidation?.isValidFullFace
-                          ? `FULL FACE LOCKED (100%) // READY FOR ${voterName.toUpperCase()}`
+                          ? `FULL FACE LOCKED // READY FOR ${voterName.toUpperCase()}`
                           : faceCount === 1
-                          ? `PARTIAL FACE (${fullFaceValidation?.completeness || 40}%) // CHIN/MOUTH MISSING`
+                          ? `PARTIAL FACE // CHIN/MOUTH MISSING`
                           : faceCount > 1
                           ? `MULTIPLE SIGNATURES (${faceCount}) // POSITION ONLY ${voterName.toUpperCase()}`
                           : `AWAITING SUBJECT // POSITION ${voterName.toUpperCase()} IN RETICLE`}
@@ -1580,7 +1580,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                       isLight ? 'bg-slate-50 border-slate-300 text-slate-500' : 'bg-slate-950 border-slate-800 text-slate-400'
                     }`}>
                       <ImageIcon className="w-10 h-10 text-slate-500 mb-2" />
-                      <span>No photograph uploaded yet. Select an image or preset above to synthesize biometric vector.</span>
+                      <span>No photograph uploaded yet. Select an image to create the face signature.</span>
                     </div>
                   )}
 
@@ -1639,7 +1639,7 @@ export const EnrollmentView: React.FC<EnrollmentViewProps> = ({ onGoToCheckIn })
                     {isCapturing ? (
                       <>
                         <RefreshCw className="w-4 h-4 animate-spin text-white" />
-                        <span>REGISTERING CITIZEN IN NADRA DATABASE...</span>
+                        <span>REGISTERING VOTER ON THIS DEVICE...</span>
                       </>
                     ) : (
                       <>
