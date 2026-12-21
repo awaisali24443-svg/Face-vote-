@@ -46,6 +46,9 @@ export const BallotView: React.FC<BallotViewProps> = ({
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [showConfirm, setShowConfirm] = useState<boolean>(false);
   const finishedRef = useRef(false);
+  const submitGuardRef = useRef(false);
+  const confirmAtRef = useRef(0);
+  const lastActivityRef = useRef(Date.now());
   const finishVote = (message: string) => { if (!finishedRef.current) { finishedRef.current = true; onVoteComplete(message); } };
   const [voteSuccess, setVoteSuccess] = useState<boolean>(false);
   const [submissionMode, setSubmissionMode] = useState<'online' | 'offline'>('online');
@@ -105,10 +108,19 @@ export const BallotView: React.FC<BallotViewProps> = ({
     };
   }, []);
 
+  // Ballot timeout: abandoned ballot auto-returns home (120s idle).
+  useEffect(() => {
+    const t = setInterval(() => {
+      if (!voteSuccess && !submitGuardRef.current && Date.now() - lastActivityRef.current > 120000) onCancel();
+    }, 5000);
+    return () => clearInterval(t);
+  }, [voteSuccess, onCancel]);
+
   // Handle choice selection with audio stamp
   const handleSelectChoice = (choiceName: string) => {
     if (isSubmitting || voteSuccess) return;
     setShowConfirm(false);
+    lastActivityRef.current = Date.now();
     cyberSound.playClick();
     cyberSound.playStampSound();
     setSelectedChoice(choiceName);
@@ -116,7 +128,10 @@ export const BallotView: React.FC<BallotViewProps> = ({
 
   // Submit a ballot online, or save it in this device's local offline queue.
   const handleSubmitVote = async () => {
-    if (!selectedChoice) {
+    if (submitGuardRef.current) return; // double-tap guard
+    if (Date.now() - confirmAtRef.current < 600) return; // confirm must be a deliberate second tap
+    submitGuardRef.current = true;
+    if (!selectedChoice) { submitGuardRef.current = false;
       cyberSound.playSecurityAlarm();
       return;
     }
@@ -131,7 +146,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
       setReceiptCode('DEMO'); setCastAt(new Date().toISOString());
       cyberSound.playVoteSuccess();
       setVoteSuccess(true);
-      setTimeout(() => finishVote(`DEMO MODE practice — no real ballot was cast (${voter.name})`), 20000);
+      setTimeout(() => finishVote('DEMO MODE practice — no real ballot was cast'), 20000);
       return;
     }
 
@@ -167,13 +182,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
             setCastAt(data.ballot?.cast_at || new Date().toISOString());
             setVoteSuccess(true);
             setTimeout(() => {
-              finishVote(
-                shortReceipt
-                  ? isUrdu
-                    ? `${voter.name} — رسید: ${shortReceipt}`
-                    : `${voter.name} — Receipt: ${shortReceipt}`
-                  : `${voter.name}`
-              );
+              finishVote(isUrdu ? 'ووٹ درج ہو گیا' : 'Vote recorded');
             }, 20000);
             return;
           }
@@ -194,6 +203,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
         );
         cyberSound.playSecurityAlarm();
         setIsSubmitting(false);
+        submitGuardRef.current = false;
         return;
       } catch (netErr) {
         console.warn('Network unreachable, recording in offline audit ledger:', netErr);
@@ -210,11 +220,10 @@ export const BallotView: React.FC<BallotViewProps> = ({
       cyberSound.playVoteSuccess();
       setVoteSuccess(true);
       setTimeout(() => {
-        finishVote(
-          isUrdu ? `آف لائن محفوظ — ${voter.name}` : `Offline saved — ${voter.name}`
-        );
+        finishVote(isUrdu ? 'آف لائن محفوظ' : 'Offline saved');
       }, 20000);
     } catch {
+      submitGuardRef.current = false;
       setIsSubmitting(false);
       cyberSound.playSecurityAlarm();
     }
@@ -618,7 +627,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
 
               <button
                 id="submit-ballot-btn"
-                onClick={() => { if (!showConfirm) { cyberSound.playClick(); setShowConfirm(true); } else { handleSubmitVote(); } }}
+                onClick={() => { lastActivityRef.current = Date.now(); if (!showConfirm) { cyberSound.playClick(); confirmAtRef.current = Date.now(); setShowConfirm(true); } else { handleSubmitVote(); } }}
                 disabled={!selectedChoice || isSubmitting}
                 className={`flex-1 sm:flex-none justify-center min-h-[72px] px-8 py-4 rounded-2xl font-black text-xl sm:text-2xl flex items-center space-x-2.5 shadow-xl transition-all cursor-pointer ${
                   !selectedChoice || isSubmitting

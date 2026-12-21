@@ -575,13 +575,14 @@ async function handleLocalApiInner(
       return ok({ entries: await getAuditLog() });
     }
     if (method === 'POST' && path === '/admin/audit-note') {
-      if (body?.action !== 'backup_export') return fail(400, "action must be 'backup_export'");
+      if (!['backup_export','demo_mode','mode_switch'].includes(body?.action)) return fail(400, 'action not allowed');
       // GET /admin/export already logs backup_export; don't double-log
       // when the client also notes the same export right after.
       const entries = await getAuditLog();
       const last = entries[0];
       const justLogged = last && last.action === 'backup_export' && Date.now() - Date.parse(last.ts) < 15000;
-      if (!justLogged) await addAudit('backup_export', 'Backup exported by officer (client-side)');
+      if (body.action !== 'backup_export') await addAudit(body.action, body.action === 'demo_mode' ? 'Demo mode toggled by officer' : 'App mode switched by officer');
+      else if (!justLogged) await addAudit('backup_export', 'Backup exported by officer (client-side)');
       return ok({ success: true });
     }
     if (method === 'GET' && path === '/admin/security-status') {

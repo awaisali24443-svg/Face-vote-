@@ -13,7 +13,6 @@ import { renderSymbolIcon, getSymbolById } from '../services/electoralSymbols';
 import {
   getLocalizedCandidateName,
   getLocalizedPartyName,
-  getLocalizedTagline,
 } from '../services/urduCandidateHelper';
 import { cyberSound } from '../services/soundEffects';
 import { useTheme } from '../context/ThemeContext';
@@ -47,15 +46,24 @@ export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = (
         const data: ResultsResponse = await res.json();
         setResults(data);
         setIsShowingSavedResults(false);
-        // Never overwrite the saved offline copy with embargoed zeroes.
-        if (!data.embargoed) offlineStorage.saveResultsLocally(data);
+        if (data.embargoed) {
+          // Embargo: purge saved counts so airplane mode cannot leak them.
+          try { localStorage.setItem('facevote_results_embargoed', '1'); localStorage.removeItem('facevote_local_results_v1'); } catch { /* no-op */ }
+          offlineStorage.saveResultsLocally({ ...data, candidates: (data.candidates || []).map((c: any) => ({ ...c, votes: 0 })) } as any);
+        } else {
+          try { localStorage.removeItem('facevote_results_embargoed'); } catch { /* no-op */ }
+          offlineStorage.saveResultsLocally(data);
+        }
         return;
       }
       throw new Error(`Results request failed: ${res.status}`);
     } catch (err) {
       console.warn('Failed to fetch public results, using saved copy if available:', err);
-      const saved = offlineStorage.getLocalResults();
-      if (saved) {
+      let embargoFlag = false;
+      try { embargoFlag = localStorage.getItem('facevote_results_embargoed') === '1'; } catch { /* no-op */ }
+      const saved = embargoFlag ? null : offlineStorage.getLocalResults();
+      if (embargoFlag) { setResults({ embargoed: true, candidates: [] } as any); setIsShowingSavedResults(false); }
+      else if (saved) {
         setResults(saved);
         setIsShowingSavedResults(true);
       }
@@ -196,7 +204,7 @@ export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = (
         </div>
       )}
 
-      {!embargoed && results?.integrity && (
+      {results?.integrity && (
         <div role="status" className={`w-full px-4 py-3 rounded-2xl border-2 font-bold text-sm flex items-center gap-2 ${results.integrity.valid ? 'bg-emerald-50 border-emerald-400 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200' : 'bg-rose-50 border-rose-500 text-rose-900 dark:bg-rose-950 dark:text-rose-200'}`}>
           <ShieldCheck className="w-5 h-5 shrink-0" />
           <span>{results.integrity.valid
@@ -289,30 +297,6 @@ export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = (
                   <p className={`text-xs sm:text-sm font-bold ${isLight ? 'text-blue-800' : 'text-blue-300'}`}>
                     {getLocalizedPartyName(cand.party, isUrdu)}
                   </p>
-                  {cand.tagline && (
-                    <p className={`text-[11px] sm:text-xs leading-relaxed ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
-                      {getLocalizedTagline(cand.tagline, isUrdu)}
-                    </p>
-                  )}
-                  {(cand.profession || cand.age || cand.hometown) && (
-                    <p className={`text-[11px] sm:text-xs font-semibold ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
-                      {[cand.profession, cand.age ? `${cand.age} yrs` : null, cand.hometown]
-                        .filter(Boolean)
-                        .join(' • ')}
-                    </p>
-                  )}
-                  {cand.education && (
-                    <p className={`text-[11px] sm:text-xs ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
-                      <span className="font-bold">{isUrdu ? 'تعلیم: ' : 'Education: '}</span>
-                      {cand.education}
-                    </p>
-                  )}
-                  {cand.experience && (
-                    <p className={`text-[11px] sm:text-xs ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
-                      <span className="font-bold">{isUrdu ? 'تجربہ: ' : 'Experience: '}</span>
-                      {cand.experience}
-                    </p>
-                  )}
                 </div>
 
                 {/* Live Vote Count & Progress Bar */}

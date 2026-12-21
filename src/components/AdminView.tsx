@@ -1091,8 +1091,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
 
                 <input
                   type="range"
-                  min="0.65"
-                  max="0.95"
+                  min="0.70"
+                  max="0.92"
                   step="0.01"
                   value={thresholdInput}
                   onChange={(e) => handleUpdateThreshold(parseFloat(e.target.value))}
@@ -1100,9 +1100,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
                 />
 
                 <div className={`flex justify-between text-[10px] ${isLight ? 'text-slate-500' : 'text-slate-500'}`}>
-                  <span>0.65 (High Tolerance)</span>
+                  <span>0.70</span>
                   <span className={`font-bold ${isLight ? 'text-cyan-800' : 'text-cyan-400'}`}>0.82 (Standard Balanced)</span>
-                  <span>0.95 (Ultra-Strict)</span>
+                  <span>0.92</span>
                 </div>
 
                 {thresholdSaved && (

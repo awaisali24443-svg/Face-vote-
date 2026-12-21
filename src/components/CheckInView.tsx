@@ -5,7 +5,6 @@ import {
   UserX,
   ShieldCheck,
   ArrowLeft,
-  ArrowRight,
   Eye,
   Volume2,
   CheckCircle2,
@@ -19,12 +18,10 @@ import {
   FullFaceValidation,
   extractMotionSnapshot,
   evaluateMicroMotion,
-  detectHeadTurn,
   FacialMotionSnapshot,
   MicroMotionResult,
 } from '../services/faceApi';
 import { CheckInStatus, Voter, MatchResult } from '../types';
-import { BiometricMeshCanvas } from './BiometricMeshCanvas';
 import { CastVoteKiosk } from './CastVoteKiosk';
 import { cyberSound } from '../services/soundEffects';
 import { useTheme } from '../context/ThemeContext';
@@ -32,6 +29,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { offlineStorage } from '../services/offlineStorage';
 import { speakKioskPrompt, isVoiceEnabled, type KioskLanguage } from './Header';
 import { isDeviceMode } from '../services/deviceMode';
+import { detectBlinkTransition } from '../services/liveness';
 
 interface CheckInViewProps {
   kioskLanguage?: KioskLanguage;
@@ -40,48 +38,6 @@ interface CheckInViewProps {
   onViewResults?: () => void;
   lastVoteRecordedMessage?: string | null;
   onClearVoteMessage?: () => void;
-}
-
-type LivenessSensitivity = 'balanced' | 'sensitive' | 'strict';
-
-function checkBlinkInHistory(
-  history: number[],
-  sensitivity: LivenessSensitivity
-): { isBlink: boolean; drop: number; minVal: number } {
-  if (history.length < 2) return { isBlink: false, drop: 0, minVal: 1 };
-
-  const current = history[history.length - 1];
-  const prev = history[history.length - 2];
-  const instantDelta = Math.abs(current - prev);
-
-  const window = history.slice(-8);
-  const minVal = Math.min(...window);
-  const maxVal = Math.max(...window);
-  const windowRange = maxVal - minVal;
-
-  let isBlink = false;
-
-  if (sensitivity === 'sensitive') {
-    isBlink =
-      instantDelta >= 0.003 ||
-      windowRange >= 0.005 ||
-      current < 0.285 ||
-      (maxVal > 0.18 && (maxVal - current) / maxVal >= 0.025);
-  } else if (sensitivity === 'strict') {
-    isBlink =
-      instantDelta >= 0.015 ||
-      windowRange >= 0.022 ||
-      current < 0.220 ||
-      (maxVal > 0.18 && (maxVal - current) / maxVal >= 0.08);
-  } else {
-    isBlink =
-      instantDelta >= 0.006 ||
-      windowRange >= 0.008 ||
-      current < 0.270 ||
-      (maxVal > 0.18 && (maxVal - current) / maxVal >= 0.035);
-  }
-
-  return { isBlink, drop: windowRange, minVal };
 }
 
 export const CheckInView: React.FC<CheckInViewProps> = ({
@@ -137,8 +93,8 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
 
   // Live face tracking states
   const [facePresent, setFacePresent] = useState<boolean>(false);
-  const [currentLandmarks, setCurrentLandmarks] = useState<any | null>(null);
-  const [currentBox, setCurrentBox] = useState<{
+  const [_currentLandmarks, setCurrentLandmarks] = useState<any | null>(null);
+  const [_currentBox, setCurrentBox] = useState<{
     x: number;
     y: number;
     width: number;
@@ -146,18 +102,19 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
   } | null>(null);
 
   // Eye Aspect Ratio & Liveness
-  const [currentEAR, setCurrentEAR] = useState<number>(0.28);
-  const [leftEarVal, setLeftEarVal] = useState<number | null>(null);
-  const [rightEarVal, setRightEarVal] = useState<number | null>(null);
-  const [headTilt, setHeadTilt] = useState<number>(0);
+  const [_currentEAR, setCurrentEAR] = useState<number>(0.28);
+  const [_leftEarVal, setLeftEarVal] = useState<number | null>(null);
+  const [_rightEarVal, setRightEarVal] = useState<number | null>(null);
+  const [_headTilt, setHeadTilt] = useState<number>(0);
   const [blinkFlash, setBlinkFlash] = useState<boolean>(false);
   const [isLivenessActive, setIsLivenessActive] = useState<boolean>(false);
-  const [fullFaceValidation, setFullFaceValidation] = useState<FullFaceValidation | null>(null);
+  const [_fullFaceValidation, setFullFaceValidation] = useState<FullFaceValidation | null>(null);
 
   const earHistoryRef = useRef<number[]>([]);
   const isLivenessActiveRef = useRef<boolean>(false);
   const statusRef = useRef<CheckInStatus>('position_face');
-  const sensitivityRef = useRef<LivenessSensitivity>('balanced');
+  const lastBoxRef = useRef<{x:number;y:number;width:number;height:number}|null>(null);
+  const [multipleFaces, setMultipleFaces] = useState<boolean>(false);
   const consecutiveFaceFramesRef = useRef<number>(0);
   const autoScanTriggeredRef = useRef<boolean>(false);
 
@@ -166,26 +123,11 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
   // beats security here (Awais, expo): nothing below may fail a real
   // person standing in front of the camera.
   const motionHistoryRef = useRef<FacialMotionSnapshot[]>([]);
-  const [microMotion, setMicroMotion] = useState<MicroMotionResult | null>(null);
-  const [spoofWarning, setSpoofWarning] = useState<boolean>(false);
+  const [_microMotion, setMicroMotion] = useState<MicroMotionResult | null>(null);
+  const [_spoofWarning, setSpoofWarning] = useState<boolean>(false);
   const [livenessReady, setLivenessReady] = useState<boolean>(false);
 
-  // OPTIONAL bonus only — never a gate, never a timeout, never a fail.
-  // If the voter happens to turn their head the shown way, a green
-  // tick appears. Ignoring it changes nothing.
-  const [bonusDirection, setBonusDirection] = useState<'left' | 'right'>(() =>
-    Math.random() < 0.5 ? 'left' : 'right'
-  );
-  const bonusDirectionRef = useRef(bonusDirection);
-  const [bonusDone, setBonusDone] = useState<boolean>(false);
-
-  const resetBonus = useCallback(() => {
-    const dir = Math.random() < 0.5 ? 'left' : 'right';
-    bonusDirectionRef.current = dir;
-    setBonusDirection(dir);
-    setBonusDone(false);
-    setLivenessReady(false);
-  }, []);
+  const resetBonus = useCallback(() => { setLivenessReady(false); }, []);
 
   // Stop any spoken prompt when leaving check-in.
   useEffect(() => () => { try { window.speechSynthesis?.cancel(); } catch { /* no-op */ } }, []);
@@ -382,11 +324,8 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
     // Easy liveness: a blink OR natural micro-motion is enough, and
     // only a clearly static image is turned away. The optional
     // head-turn bonus plays no part in this decision.
-    const blinkSeen =
-      earHistoryRef.current.length >= 8 &&
-      checkBlinkInHistory(earHistoryRef.current, sensitivityRef.current).isBlink;
-    const motionOk = !!microMotion && microMotion.hasMotion && !microMotion.isStaticSpoof;
-    if (spoofWarning || (!blinkSeen && !motionOk)) {
+    const blinkSeen = detectBlinkTransition(earHistoryRef.current);
+    if (!blinkSeen) {
       cyberSound.playSecurityAlarm();
       setStatus('liveness_failed');
       return;
@@ -398,7 +337,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
     setTimeout(() => {
       executeMatch();
     }, 400);
-  }, [facePresent, executeMatch, microMotion, spoofWarning]);
+  }, [facePresent, executeMatch]);
 
   // The tracking loop below must NOT depend on handleVerify: it changes
   // whenever facePresent/microMotion/spoofWarning change (~12x/sec),
@@ -457,7 +396,28 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
         try {
           const res = await detectFastLandmarks(videoRef.current);
 
-          if (isSubscribed && res && res.faceCount > 0) {
+          if (isSubscribed && res && res.faceCount > 1) {
+            // Multiple faces: reject — liveness must bind to one face.
+            setMultipleFaces(true);
+            setFacePresent(false);
+            earHistoryRef.current = [];
+            motionHistoryRef.current = [];
+            consecutiveFaceFramesRef.current = 0;
+            autoScanTriggeredRef.current = false;
+            setLivenessReady(false);
+          } else if (isSubscribed && res && res.faceCount === 1) {
+            setMultipleFaces(false);
+            // Same tracked face: a large box jump means a different
+            // person/photo — restart liveness evidence.
+            if (res.box && lastBoxRef.current) {
+              const dx = Math.abs((res.box.x + res.box.width/2) - (lastBoxRef.current.x + lastBoxRef.current.width/2));
+              const dy = Math.abs((res.box.y + res.box.height/2) - (lastBoxRef.current.y + lastBoxRef.current.height/2));
+              if (dx > res.box.width * 0.6 || dy > res.box.height * 0.6) {
+                earHistoryRef.current = [];
+                consecutiveFaceFramesRef.current = 0;
+              }
+            }
+            if (res.box) lastBoxRef.current = res.box;
             setFacePresent(true);
             setCurrentLandmarks(res.landmarks);
             setCurrentBox(res.box || null);
@@ -486,10 +446,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
               earHistoryRef.current.shift();
             }
 
-            const blinkRes = checkBlinkInHistory(
-              earHistoryRef.current,
-              sensitivityRef.current
-            );
+            const blinkRes = { isBlink: detectBlinkTransition(earHistoryRef.current) };
             if (blinkRes.isBlink) {
               setBlinkFlash(true);
               setTimeout(() => setBlinkFlash(false), 250);
@@ -499,17 +456,9 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
 
             // Easy evidence: blink OR micro-motion (same rule as
             // handleVerify). Green "Good!" feedback as soon as seen.
-            const blinkSeen =
-              earHistoryRef.current.length >= 8 && blinkRes.isBlink;
-            const motionOk =
-              !!motionRes && motionRes.hasMotion && !motionRes.isStaticSpoof;
-            const evidence = (blinkSeen || motionOk) && !motionRes?.isStaticSpoof;
+            const evidence = blinkRes.isBlink;
             setLivenessReady((prev) => (prev === evidence ? prev : evidence));
 
-            // Optional bonus tick — purely decorative, never blocking.
-            if (detectHeadTurn(res.landmarks) === bonusDirectionRef.current) {
-              setBonusDone((prev) => (prev ? prev : true));
-            }
 
             // Auto-verify fast: ~18 steady frames (about 1.5-2.5 s)
             // with blink/motion evidence. No evidence yet = keep
@@ -733,7 +682,9 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
           Head-turn is an OPTIONAL bonus chip only: ignoring it can
           never block or fail the voter. */}
       {status === 'position_face' && !cameraError && (() => {
-        const instruction = !facePresent
+        const instruction = multipleFaces
+          ? L('One person only — others step back', 'صرف ایک شخص — باقی پیچھے ہٹیں')
+          : !facePresent
           ? L('Look at the camera', 'کیمرے کو دیکھیں')
           : livenessReady
           ? L('Good! Checking…', 'بہت خوب! تصدیق ہو رہی ہے…')
@@ -781,29 +732,6 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
               )}
             </div>
 
-            {/* Optional bonus — non-blocking, no fail state */}
-            <div
-              className={`mt-3 flex items-center justify-center gap-2 py-2 px-3 rounded-xl border text-sm sm:text-base font-black ${
-                bonusDone
-                  ? 'bg-emerald-600 border-emerald-500 text-white'
-                  : isLight ? 'bg-white/70 border-slate-300 text-slate-600' : 'bg-slate-900/70 border-slate-600 text-slate-300'
-              }`}
-            >
-              {bonusDone ? (
-                <CheckCircle2 className="w-5 h-5 shrink-0" />
-              ) : bonusDirection === 'left' ? (
-                <ArrowLeft className="w-5 h-5 shrink-0" />
-              ) : (
-                <ArrowRight className="w-5 h-5 shrink-0" />
-              )}
-              <span>
-                {bonusDone
-                  ? L('Bonus done!', 'بونس مکمل!')
-                  : bonusDirection === 'left'
-                  ? L('Bonus (optional): turn head LEFT', 'بونس (اختیاری): سر بائیں گھمائیں')
-                  : L('Bonus (optional): turn head RIGHT', 'بونس (اختیاری): سر دائیں گھمائیں')}
-              </span>
-            </div>
           </div>
         );
       })()}
@@ -819,20 +747,6 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
           aria-label="Camera preview" className="w-full h-full object-cover transform -scale-x-100"
         />
 
-        {/* Visual Biometric Mesh Canvas */}
-        <BiometricMeshCanvas
-          landmarks={currentLandmarks}
-          box={currentBox}
-          status={status}
-          isLivenessActive={isLivenessActive}
-          blinkFlash={blinkFlash}
-          leftEar={leftEarVal}
-          rightEar={rightEarVal}
-          ear={currentEAR}
-          headTilt={headTilt}
-          videoRef={videoRef}
-          fullFaceValidation={fullFaceValidation}
-        />
 
         {/* Oval Alignment Guide */}
         <div className="absolute inset-0 pointer-events-none flex items-center justify-center">

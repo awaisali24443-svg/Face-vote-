@@ -119,8 +119,15 @@ export const CastVoteKiosk: React.FC<CastVoteKioskProps> = ({
     }
   };
 
-  const handleSwitchMode = (mode: AppMode) => {
+  const handleSwitchMode = async (mode: AppMode) => {
     cyberSound.playClick();
+    const pin = window.prompt(isUrdu ? 'افسر پن درج کریں' : 'Enter officer PIN');
+    if (!pin) return;
+    try {
+      const r = await fetch('/api/admin/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }) });
+      if (!r.ok) { window.alert(isUrdu ? 'غلط پن' : 'Wrong PIN'); return; }
+      await fetch('/api/admin/audit-note', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-pin': pin }, body: JSON.stringify({ action: 'mode_switch' }) }).catch(() => {});
+    } catch { window.alert(isUrdu ? 'غلط پن' : 'Wrong PIN'); return; }
     setAppMode(mode);
     setAppModeState(mode);
     window.location.reload();
@@ -159,7 +166,7 @@ export const CastVoteKiosk: React.FC<CastVoteKioskProps> = ({
                 ? 'ووٹ درج ہو چکا ہے'
                 : 'Vote Successfully Recorded'}
             </div>
-            <div className="text-base font-black truncate">{lastVoteRecordedMessage}</div>
+            <div className="text-base font-black truncate">{isOfflineSavedVote ? (isUrdu ? 'افسر جائزہ لے گا' : 'Officer will review') : (isUrdu ? 'شکریہ' : 'Thank you')}</div>
           </div>
         </div>
       )}

@@ -61,7 +61,7 @@ export default function App() {
     if (ric) { const id = ric(load, { timeout: 4000 }); return () => (window as any).cancelIdleCallback?.(id); }
     const t = setTimeout(load, 1500); return () => clearTimeout(t);
   }, []);
-  useEffect(() => { window.scrollTo(0, 0); }, [currentTab, activeBallotVoter]);
+  useEffect(() => { window.scrollTo(0, 0); if (currentTab === 'admin') setDemoMode(false); }, [currentTab, activeBallotVoter]);
 
   // Preload Admin/Results lazy chunks on idle AFTER home first paint, so
   // tapping Admin opens instantly without slowing the kiosk home screen.
@@ -112,10 +112,16 @@ export default function App() {
       if (key === 'o') { e.preventDefault(); setOverrideOpen(true); }
       if (key === 'd') {
         e.preventDefault();
-        // DEMO MODE cannot be toggled while a ballot is open: the
-        // banner/watermark can never be hidden mid-vote, and a real
-        // ballot can never be quietly turned into a simulation.
-        if (!activeBallotVoter) setDemoMode((d) => !d);
+        if (activeBallotVoter) return;
+        const pin = window.prompt('Enter officer PIN for DEMO MODE');
+        if (!pin) return;
+        fetch('/api/admin/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }) })
+          .then(async (r) => {
+            if (!r.ok) { window.alert('Wrong PIN'); return; }
+            await fetch('/api/admin/audit-note', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-pin': pin }, body: JSON.stringify({ action: 'demo_mode' }) }).catch(() => {});
+            setDemoMode((d) => !d);
+          })
+          .catch(() => window.alert('Wrong PIN'));
       }
     };
     window.addEventListener('keydown', onKey);
