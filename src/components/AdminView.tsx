@@ -395,7 +395,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
     try {
       const backup = await fetchBackupData();
       downloadJsonFile(backup, `facevote-backup-${new Date().toISOString().slice(0, 10)}.json`);
-      setBackupMessage({ ok: true, text: 'Plain backup downloaded — it contains voter data anyone with the file can read. Keep it private, or use encrypted backup.' });
+      setBackupMessage({ ok: true, text: 'Plain backup downloaded — keep it private.' });
       cyberSound.playAccessGranted();
       await postBackupExportAuditNote();
     } catch (err: any) {
@@ -727,7 +727,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
               <p className={`text-xs mt-0.5 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
                 {isUrdu
                   ? 'لائیو کیمرہ اسکین کے ذریعے 128-D بائیو میٹرک ویکٹر محفوظ کیا جاتا ہے۔'
-                  : 'Presiding Officer Console: Registers eligible voter identity from a live camera face (photo upload fallback for the officer), captures the 128-D vector, and enforces anti-duplicate screening.'}
+                  : 'Register voter by live face. Duplicates are blocked.'}
               </p>
             </div>
             {onGoToKiosk && (
@@ -1076,7 +1076,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
               <p className={`text-xs leading-relaxed ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
                 {isUrdu
                   ? 'ووٹر کی تصدیق کے لیے کم از کم بائیو میٹرک مماثلت کا معیار۔ 0.82 متوازن ترین معیار ہے۔'
-                  : 'Minimum vector cosine similarity required to declare a biometric match. Higher values prevent imposters while lower values tolerate harsh lighting.'}
+                  : 'Face match strictness.'}
               </p>
 
               <div className="space-y-3 pt-2">

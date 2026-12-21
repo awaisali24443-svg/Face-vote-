@@ -298,7 +298,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
             </div>
           )}
           {receiptMsg && <p className="mt-3 text-base font-black text-emerald-600 dark:text-emerald-400">{receiptMsg}</p>}
-          <p className={`mt-3 text-xs font-semibold ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>Receipt shows no candidate name — nobody can force you to prove your vote.</p>
+          <p className={`mt-3 text-xs font-semibold ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>Receipt shows no candidate name.</p>
           <button
             onClick={() => finishVote(receiptCode ? (isUrdu ? `${voter.name} — رسید: ${receiptCode}` : `${voter.name} — Receipt: ${receiptCode}`) : voter.name)}
             className="mt-6 w-full min-h-[64px] px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xl shadow-lg cursor-pointer"

@@ -122,7 +122,6 @@ export const OfficerOverrideModal: React.FC<{
               className="mt-5 w-full min-h-[64px] rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xl font-black cursor-pointer">
               {busy ? 'Issuing ballot…' : 'Officer Verified — open ballot'}
             </button>
-            <p className="mt-3 text-xs font-bold text-slate-500">The voter then votes normally. The audit log records who was overridden and why.</p>
           </div>
         )}
       </div>

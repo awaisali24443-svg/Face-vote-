@@ -30,11 +30,10 @@ import { cyberSound } from '../services/soundEffects';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
 import { offlineStorage } from '../services/offlineStorage';
-import { speakKioskPrompt, type KioskLanguage } from './Header';
+import { speakKioskPrompt, isVoiceEnabled, type KioskLanguage } from './Header';
 import { isDeviceMode } from '../services/deviceMode';
 
 interface CheckInViewProps {
-  /** 'ps' = Pashto (partial): key strings only; rest falls back to Urdu. */
   kioskLanguage?: KioskLanguage;
   onProceedToBallot: (voter: Voter, ballotToken?: string | null) => void;
   onGoToEnroll: () => void;
@@ -96,9 +95,9 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
   const { isLight } = useTheme();
   const { isUrdu } = useLanguage();
   const lang: KioskLanguage = kioskLanguage ?? (isUrdu ? 'ur' : 'en');
-  const isPashto = lang === 'ps';
-  /** Key-string picker: English / Urdu / Pashto (partial). */
-  const L = (en: string, ur: string, ps: string) => (isPashto ? ps : isUrdu ? ur : en);
+  const L = (en: string, ur: string) => (isUrdu ? ur : en);
+  const [voiceOn, setVoiceOn] = useState<boolean>(() => isVoiceEnabled());
+  useEffect(() => { const f=()=>setVoiceOn(isVoiceEnabled()); window.addEventListener('facevote-voice-changed',f); return ()=>window.removeEventListener('facevote-voice-changed',f); }, []);
   const [isKioskMode, setIsKioskMode] = useState<boolean>(true);
   // Public roll counts from /api/config — used to stop the camera opening
   // when nobody can possibly match (empty voter roll).
@@ -207,8 +206,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
         setCameraError(
           L(
             'Camera not found. Ask the officer for help.',
-            'کیمرہ نہیں ملا۔ افسر سے مدد مانگیں۔',
-            'کامره ونه موندل شوه۔ له افسر څخه مرسته وغواړئ۔'
+            'کیمرہ نہیں ملا۔ افسر سے مدد مانگیں۔'
           )
         );
         return;
@@ -249,13 +247,11 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
         isPermDenied
           ? L(
               'Camera is off. Tap "Allow" when the phone asks.',
-              'کیمرہ بند ہے۔ فون پوچھے تو "اجازت دیں" دبائیں۔',
-              'کامره بنده ده۔ کله چې تلیفون وپوښتي، "اجازه ورکړئ" ووهئ۔'
+              'کیمرہ بند ہے۔ فون پوچھے تو "اجازت دیں" دبائیں۔'
             )
           : L(
               'Camera did not start. Tap Retry.',
-              'کیمرہ شروع نہیں ہوا۔ دوبارہ کوشش دبائیں۔',
-              'کامره پیل نه شوه۔ بیا هڅه ووهئ۔'
+              'کیمرہ شروع نہیں ہوا۔ دوبارہ کوشش دبائیں۔'
             )
       );
     }
@@ -570,7 +566,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
               <UserX className="w-8 h-8" />
             </div>
             <h2 className={`text-xl sm:text-2xl font-black ${isLight ? 'text-slate-900' : 'text-white'}`}>
-              {rollCounts && rollCounts.registered > 0 ? L('Voters registered, none approved yet', 'ووٹر رجسٹرڈ ہیں، ابھی کوئی منظور نہیں', 'رایه ورکوونکي ثبت دي، لا هیڅ منظور نه دی') : L('No voters registered yet', 'ابھی کوئی ووٹر رجسٹرڈ نہیں ہے', 'لا هیڅ رایه ورکوونکی ثبت نه دی')}
+              {rollCounts && rollCounts.registered > 0 ? L('Voters registered, none approved yet', 'ووٹر رجسٹرڈ ہیں، ابھی کوئی منظور نہیں') : L('No voters registered yet', 'ابھی کوئی ووٹر رجسٹرڈ نہیں ہے')}
             </h2>
             <p className={`mt-3 text-sm sm:text-base leading-relaxed ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
               {isUrdu
@@ -586,7 +582,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
               className="mt-6 w-full min-h-[56px] px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-base sm:text-lg shadow-lg flex items-center justify-center gap-2 transition cursor-pointer"
             >
               <UserPlus className="w-6 h-6" />
-              <span>{L('Open Admin — Register Voters', 'ایڈمن — ووٹر رجسٹر کریں', 'اډمین — رایه ورکوونکي ثبت کړئ')}</span>
+              <span>{L('Open Admin — Register Voters', 'ایڈمن — ووٹر رجسٹر کریں')}</span>
             </button>
             <button
               onClick={() => {
@@ -600,7 +596,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
               }`}
             >
               <ArrowLeft className="w-5 h-5" />
-              <span>{L('Back', 'واپس', 'بیرته')}</span>
+              <span>{L('Back', 'واپس')}</span>
             </button>
           </div>
         </div>
@@ -658,7 +654,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
           }`}
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>{L('Back', 'واپس جائیں', 'بیرته')}</span>
+          <span>{L('Back', 'واپس جائیں')}</span>
         </button>
 
         {/* Simple Status Pill */}
@@ -684,10 +680,10 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
           />
           <span>
             {isLivenessActive || status === 'matching'
-              ? L('Verifying...', 'تصدیق جاری ہے...', 'تایید روان دی...')
+              ? L('Verifying...', 'تصدیق جاری ہے...')
               : facePresent
-              ? L('Face Detected', 'چہرہ مل گیا', 'مخ وموندل شو')
-              : L('Position Face in Camera', 'کیمرے کے سامنے آئیں', 'مخ کامرې ته ونیسئ')}
+              ? L('Face Detected', 'چہرہ مل گیا')
+              : L('Position Face in Camera', 'کیمرے کے سامنے آئیں')}
           </span>
         </div>
       </div>
@@ -699,9 +695,9 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
           <p className="mt-3 text-xl sm:text-2xl font-black leading-snug">{cameraError}</p>
           <div className="mt-4 grid grid-cols-3 gap-2 text-xs sm:text-sm font-black">
             {[
-              { icon: RefreshCw, label: L('Tap Retry', 'دوبارہ کوشش دبائیں', 'بیا هڅه ووهئ') },
-              { icon: CheckCircle2, label: L('Tap Allow', '"اجازت دیں" دبائیں', '"اجازه ورکړئ" ووهئ') },
-              { icon: Eye, label: L('Look at camera', 'کیمرے کو دیکھیں', 'کامرې ته وګورئ') },
+              { icon: RefreshCw, label: L('Tap Retry', 'دوبارہ کوشش دبائیں') },
+              { icon: CheckCircle2, label: L('Tap Allow', '"اجازت دیں" دبائیں') },
+              { icon: Eye, label: L('Look at camera', 'کیمرے کو دیکھیں') },
             ].map((step, i) => (
               <div key={step.label} className={`flex flex-col items-center gap-1.5 py-3 px-1 rounded-2xl border ${isLight ? 'bg-white border-rose-200' : 'bg-slate-900 border-rose-800'}`}>
                 <span className="w-6 h-6 rounded-full bg-rose-600 text-white flex items-center justify-center text-xs font-black">{i + 1}</span>
@@ -715,7 +711,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
             className="mt-5 w-full min-h-[64px] px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xl shadow-xl flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
           >
             <RefreshCw className="w-7 h-7" />
-            <span>{L('Retry', 'دوبارہ کوشش کریں', 'بیا هڅه وکړئ')}</span>
+            <span>{L('Retry', 'دوبارہ کوشش کریں')}</span>
           </button>
         </div>
       )}
@@ -724,11 +720,11 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
       {!cameraError && status === 'position_face' && (
         <div className="w-full max-w-2xl flex items-center justify-between gap-2">
           <p className={`text-sm font-bold ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
-            {L('Face the light — avoid a bright window behind you.', 'روشنی کی طرف رخ کریں — پیچھے تیز کھڑکی نہ ہو۔', 'رڼا ته مخ کړئ — شاته روښانه کړکۍ مه لرئ۔')}
+            {L('Face the light — avoid a bright window behind you.', 'روشنی کی طرف رخ کریں — پیچھے تیز کھڑکی نہ ہو۔')}
           </p>
           <button type="button" onClick={() => setFacingMode((f) => (f === 'user' ? 'environment' : 'user'))}
             className="shrink-0 min-h-[44px] px-4 rounded-xl bg-slate-700 hover:bg-slate-600 text-white font-black text-sm cursor-pointer active:scale-95">
-            {L('Switch camera', 'کیمرہ بدلیں', 'کامره بدله کړئ')}
+            {L('Switch camera', 'کیمرہ بدلیں')}
           </button>
         </div>
       )}
@@ -738,10 +734,10 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
           never block or fail the voter. */}
       {status === 'position_face' && !cameraError && (() => {
         const instruction = !facePresent
-          ? L('Look at the camera', 'کیمرے کو دیکھیں', 'کامرې ته وګورئ')
+          ? L('Look at the camera', 'کیمرے کو دیکھیں')
           : livenessReady
-          ? L('Good! Checking…', 'بہت خوب! تصدیق ہو رہی ہے…', 'ښه! تایید روان دی…')
-          : L('Blink your eyes', 'پلک جھپکائیں', 'سترګې وپړکوئ');
+          ? L('Good! Checking…', 'بہت خوب! تصدیق ہو رہی ہے…')
+          : L('Blink your eyes', 'پلک جھپکائیں');
         const good = facePresent && livenessReady;
         return (
           <div
@@ -764,24 +760,25 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
                   {instruction}
                 </div>
                 <div className={`text-sm sm:text-base font-bold ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
-                  {L('Keep your face in the oval', 'چہرہ دائرے کے اندر رکھیں', 'مخ په بیضوي کې ونیسئ')}
-                  {isPashto ? ' · پښتو (partial)' : ''}
+                  {L('Keep your face in the oval', 'چہرہ دائرے کے اندر رکھیں')}
                 </div>
               </div>
+              {voiceOn && (
               <button
                 type="button"
                 id="checkin-listen-btn"
                 onClick={() =>
                   speakKioskPrompt(
-                    `${instruction}. ${L('Keep your face in the oval.', 'چہرہ دائرے کے اندر رکھیں۔', 'مخ په بیضوي کې ونیسئ۔')}`,
+                    `${instruction}. ${L('Keep your face in the oval.', 'چہرہ دائرے کے اندر رکھیں۔')}`,
                     lang
                   )
                 }
                 className="shrink-0 flex flex-col items-center gap-0.5 min-h-[56px] min-w-[64px] px-3 py-2 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black text-sm cursor-pointer active:scale-95 shadow-md"
               >
                 <Volume2 className="w-7 h-7" />
-                <span>{L('Listen', 'سنیں', 'واورئ')}</span>
+                <span>{L('Listen', 'سنیں')}</span>
               </button>
+              )}
             </div>
 
             {/* Optional bonus — non-blocking, no fail state */}
@@ -801,10 +798,10 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
               )}
               <span>
                 {bonusDone
-                  ? L('Bonus done!', 'بونس مکمل!', 'بونس وشو!')
+                  ? L('Bonus done!', 'بونس مکمل!')
                   : bonusDirection === 'left'
-                  ? L('Bonus (optional): turn head LEFT', 'بونس (اختیاری): سر بائیں گھمائیں', 'بونس (اختیاري): سر کیڼې خوا ته واړوئ')
-                  : L('Bonus (optional): turn head RIGHT', 'بونس (اختیاری): سر دائیں گھمائیں', 'بونس (اختیاري): سر ښي خوا ته واړوئ')}
+                  ? L('Bonus (optional): turn head LEFT', 'بونس (اختیاری): سر بائیں گھمائیں')
+                  : L('Bonus (optional): turn head RIGHT', 'بونس (اختیاری): سر دائیں گھمائیں')}
               </span>
             </div>
           </div>
@@ -886,7 +883,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
           ) : (
             <>
               <ShieldCheck className="w-7 h-7" />
-              <span>{L('Verify & Proceed', 'شناخت کی تصدیق کریں', 'تایید کړئ او پرمخ لاړ شئ')}</span>
+              <span>{L('Verify & Proceed', 'شناخت کی تصدیق کریں')}</span>
             </>
           )}
         </button>
@@ -962,11 +959,11 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
             </div>
 
             <h2 className="text-xl sm:text-2xl font-black font-display text-rose-600 dark:text-rose-400">
-              {L('You already voted', 'آپ ووٹ ڈال چکے ہیں', 'تاسو رایه ورکړې ده')}
+              {L('You already voted', 'آپ ووٹ ڈال چکے ہیں')}
             </h2>
 
             <div className="text-xl font-bold my-3">{matchedVoter.name}</div>
-            <p className="text-base font-semibold opacity-80">{L('One person, one vote. If this is wrong, please see the officer.', 'ایک شخص، ایک ووٹ۔ اگر یہ غلط ہے تو افسر سے ملیں۔', 'یو کس، یوه رایه۔ که غلط وي، له افسر سره وګورئ۔')}</p>
+            <p className="text-base font-semibold opacity-80">{L('One person, one vote. If this is wrong, please see the officer.', 'ایک شخص، ایک ووٹ۔ اگر یہ غلط ہے تو افسر سے ملیں۔')}</p>
             <div className="mt-6">
               <button
                 onClick={handleBackToKiosk}
@@ -997,11 +994,11 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
             </div>
 
             <h2 className="text-xl sm:text-2xl font-black font-display text-amber-600 dark:text-amber-400">
-              {status === 'match_error' ? L('We could not check the list', 'فہرست چیک نہیں ہو سکی', 'لیست ونه کتل شو') : L('Your name is not in the list', 'آپ کا نام فہرست میں نہیں ہے', 'ستاسو نوم په لیست کې نشته')}
+              {status === 'match_error' ? L('We could not check the list', 'فہرست چیک نہیں ہو سکی') : L('Your name is not in the list', 'آپ کا نام فہرست میں نہیں ہے')}
             </h2>
 
             <p className="text-base sm:text-lg font-bold opacity-80 mt-2">
-              {status === 'match_error' ? L('Please tap Retry, or ask the officer for help. Do not register again.', 'دوبارہ کوشش کریں یا افسر سے مدد لیں۔ دوبارہ رجسٹر نہ کریں۔', 'بیا هڅه وکړئ یا له افسر څخه مرسته وغواړئ۔') : L('Register first. Then vote.', 'پہلے رجسٹر کریں۔ پھر ووٹ ڈالیں۔', 'لومړی ثبت کړئ۔ بیا رایه ورکړئ۔')}
+              {status === 'match_error' ? L('Please tap Retry, or ask the officer for help. Do not register again.', 'دوبارہ کوشش کریں یا افسر سے مدد لیں۔ دوبارہ رجسٹر نہ کریں۔') : L('Register first. Then vote.', 'پہلے رجسٹر کریں۔ پھر ووٹ ڈالیں۔')}
             </p>
             <div className="mt-6 flex flex-col space-y-3">
               <button
@@ -1009,7 +1006,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
                 className="w-full min-h-[64px] py-4 px-6 rounded-2xl bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white font-black text-lg sm:text-xl shadow-lg flex items-center justify-center space-x-2 transition cursor-pointer"
               >
                 <UserPlus className="w-7 h-7" />
-                <span>{L('Register New Voter', 'نیا ووٹر رجسٹر کریں', 'نوی رایه ورکوونکی ثبت کړئ')}</span>
+                <span>{L('Register New Voter', 'نیا ووٹر رجسٹر کریں')}</span>
               </button>
 
               <button
@@ -1017,7 +1014,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
                 className="w-full min-h-[60px] py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-lg shadow-lg flex items-center justify-center gap-2 transition cursor-pointer"
               >
                 <RefreshCw className="w-6 h-6" />
-                <span>{L('Retry', 'دوبارہ کوشش کریں', 'بیا هڅه وکړئ')}</span>
+                <span>{L('Retry', 'دوبارہ کوشش کریں')}</span>
               </button>
             </div>
           </div>
@@ -1076,19 +1073,18 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
               <Eye className="w-11 h-11" />
             </div>
             <h2 className="text-2xl sm:text-3xl font-black font-display text-rose-600 dark:text-rose-400">
-              {L('Face not clear', 'چہرہ واضح نہیں ہے', 'مخ روښانه نه دی')}
+              {L('Face not clear', 'چہرہ واضح نہیں ہے')}
             </h2>
             <p className="text-lg sm:text-xl font-bold mt-3 leading-relaxed">
               {L(
                 'Blink your eyes. Move your head a little.',
-                'پلک جھپکائیں۔ سر تھوڑا ہلائیں۔',
-                'سترګې وپړکوئ۔ سر لږ وخوځوئ۔'
+                'پلک جھپکائیں۔ سر تھوڑا ہلائیں۔'
               )}
             </p>
             <div className="mt-6">
               <button onClick={handleReset} className="w-full min-h-[68px] py-4 px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xl sm:text-2xl shadow-xl flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.98]">
                 <RefreshCw className="w-7 h-7" />
-                <span>{L('Retry', 'دوبارہ کوشش کریں', 'بیا هڅه وکړئ')}</span>
+                <span>{L('Retry', 'دوبارہ کوشش کریں')}</span>
               </button>
             </div>
           </div>

@@ -30,7 +30,7 @@ const ViewLoader: React.FC<{ lang?: KioskLanguage }> = ({ lang = 'en' }) => (
       <Vote className="w-8 h-8 text-white" />
     </div>
     <p className="mt-4 text-sm font-semibold opacity-80">
-      {lang === 'ps' ? 'بارېږي…' : lang === 'ur' ? 'لوڈ ہو رہا ہے…' : 'Loading…'}
+      {lang === 'ur' ? 'لوڈ ہو رہا ہے…' : 'Loading…'}
     </p>
   </div>
 );
@@ -38,39 +38,10 @@ const ViewLoader: React.FC<{ lang?: KioskLanguage }> = ({ lang = 'en' }) => (
 export default function App() {
   const { isLight } = useTheme();
   const { language, setLanguage } = useLanguage();
-  // Pashto (partial) overlay: key kiosk strings only; the shared
-  // LanguageContext stays 'ur' underneath, giving RTL layout and an
-  // Urdu fallback for untranslated screens (Admin, Ballot, Results).
-  const [isPashto, setIsPashto] = useState<boolean>(() => {
-    try { return localStorage.getItem('facevote_kiosk_lang') === 'ps'; } catch { return false; }
-  });
-  const kioskLanguage: KioskLanguage = isPashto ? 'ps' : language;
-
-  useEffect(() => {
-    try { localStorage.setItem('facevote_kiosk_lang', isPashto ? 'ps' : language); } catch { /* private mode */ }
-    if (isPashto) {
-      if (language !== 'ur') setLanguage('ur');
-      // LanguageContext sets lang='ur'/dir='rtl'; relabel as Pashto for
-      // screen readers after its effect has run. RTL already correct.
-      const raf = requestAnimationFrame(() => {
-        document.documentElement.lang = 'ps';
-        document.documentElement.dir = 'rtl';
-      });
-      return () => cancelAnimationFrame(raf);
-    }
-  }, [isPashto, language, setLanguage]);
-
-  // EN -> Urdu -> Pashto (partial) -> EN
-  const cycleLanguage = () => {
-    if (isPashto) {
-      setIsPashto(false);
-      setLanguage('en');
-    } else if (language === 'en') {
-      setLanguage('ur');
-    } else {
-      setIsPashto(true); // context already 'ur': RTL + Urdu fallback
-    }
-  };
+  const kioskLanguage: KioskLanguage = language;
+  // Language is English + Urdu only. Clear any old stored value.
+  useEffect(() => { try { localStorage.removeItem('facevote_kiosk_lang'); } catch { /* private mode */ } }, []);
+  const cycleLanguage = () => setLanguage(language === 'en' ? 'ur' : 'en');
   const [currentTab, setCurrentTab] = useState<'checkin' | 'results' | 'admin'>('checkin');
   const [adminSubTab, setAdminSubTab] = useState<AdminTab>('enrollment');
   const [activeBallotVoter, setActiveBallotVoter] = useState<Voter | null>(null);

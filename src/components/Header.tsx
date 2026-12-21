@@ -4,15 +4,18 @@ import { cyberSound } from '../services/soundEffects';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
 
-/**
- * Kiosk display language. 'ps' (Pashto) is a PARTIAL overlay: only key
- * kiosk strings are translated (CastVoteKiosk / CheckInView / Header);
- * everything else falls back to Urdu, which also provides RTL layout.
- * The shared LanguageContext still only knows 'en' | 'ur' — App owns
- * the Pashto flag and the EN -> Urdu -> Pashto cycle, so no other
- * screen's language handling changes.
- */
-export type KioskLanguage = 'en' | 'ur' | 'ps';
+export type KioskLanguage = 'en' | 'ur';
+
+/** Voice prompts are optional, default OFF (clean silent demo). */
+export const VOICE_SETTING_KEY = 'facevote_voice_enabled';
+export function isVoiceEnabled(): boolean {
+  try { return localStorage.getItem(VOICE_SETTING_KEY) === '1'; } catch { return false; }
+}
+export function setVoiceEnabled(on: boolean): void {
+  try { localStorage.setItem(VOICE_SETTING_KEY, on ? '1' : '0'); } catch { /* private mode */ }
+  try { window.dispatchEvent(new Event('facevote-voice-changed')); } catch { /* no-op */ }
+  if (!on) { try { window.speechSynthesis?.cancel(); } catch { /* no-op */ } }
+}
 
 /**
  * Speak a prompt in the selected language, only when a matching voice
@@ -23,16 +26,17 @@ export function speakKioskPrompt(text: string, lang: KioskLanguage): void {
   try {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     const synth = window.speechSynthesis;
-    const prefix = lang === 'ps' ? 'ps' : lang === 'ur' ? 'ur' : 'en';
+    if (!isVoiceEnabled()) return;
+    const prefix = lang === 'ur' ? 'ur' : 'en';
     const voices = synth.getVoices();
     const voice = voices.find((v) => v.lang.toLowerCase().startsWith(prefix));
     // Voices known but none for this language: stay silent rather than
-    // garble Urdu/Pashto through an English voice. An empty voice list
+    // garble Urdu through an English voice. An empty voice list
     // just means the browser has not loaded voices yet — let it pick.
     if (!voice && voices.length > 0 && lang !== 'en') return;
     synth.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = lang === 'ps' ? 'ps-PK' : lang === 'ur' ? 'ur-PK' : 'en-US';
+    utterance.lang = lang === 'ur' ? 'ur-PK' : 'en-US';
     if (voice) utterance.voice = voice;
     utterance.rate = 0.95;
     synth.speak(utterance);
@@ -43,9 +47,9 @@ export function speakKioskPrompt(text: string, lang: KioskLanguage): void {
 
 interface HeaderProps {
   onBrandClick: () => void;
-  /** Effective kiosk language incl. partial Pashto (owned by App). */
+  /** Effective kiosk language (owned by App). */
   kioskLanguage?: KioskLanguage;
-  /** Advance EN -> Urdu -> Pashto (partial) -> EN. */
+  /** Toggle English / Urdu. */
   onCycleLanguage?: () => void;
 }
 
@@ -58,7 +62,6 @@ export const Header: React.FC<HeaderProps> = ({ onBrandClick, kioskLanguage, onC
   const { isLight, toggleTheme } = useTheme();
   const { isUrdu, toggleLanguage } = useLanguage();
   const lang: KioskLanguage = kioskLanguage ?? (isUrdu ? 'ur' : 'en');
-  const isPashto = lang === 'ps';
 
   return (
     <header
@@ -95,7 +98,7 @@ export const Header: React.FC<HeaderProps> = ({ onBrandClick, kioskLanguage, onC
               </div>
               <div className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1 leading-tight">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                <span>{isPashto ? 'خوندي او شفافه رایه' : isUrdu ? 'محفوظ و شفاف ووٹنگ' : 'Secure & Transparent'}</span>
+                <span>{isUrdu ? 'محفوظ و شفاف ووٹنگ' : 'Secure & Transparent'}</span>
               </div>
             </div>
           </button>
@@ -109,13 +112,7 @@ export const Header: React.FC<HeaderProps> = ({ onBrandClick, kioskLanguage, onC
                 if (onCycleLanguage) onCycleLanguage();
                 else toggleLanguage();
               }}
-              aria-label={
-                lang === 'en'
-                  ? 'Language: English. Tap for Urdu'
-                  : lang === 'ur'
-                  ? 'Language: Urdu. Tap for Pashto (partial)'
-                  : 'Language: Pashto (partial). Tap for English'
-              }
+              aria-label={lang === 'en' ? 'Language: English. Tap for Urdu' : 'Language: Urdu. Tap for English'}
               className={`min-h-[48px] px-4 rounded-full border-2 font-black text-sm transition cursor-pointer flex items-center gap-1.5 ${
                 lang !== 'en'
                   ? 'bg-emerald-600 text-white border-emerald-500'
@@ -125,7 +122,7 @@ export const Header: React.FC<HeaderProps> = ({ onBrandClick, kioskLanguage, onC
               }`}
             >
               <Languages className="w-5 h-5" />
-              <span>{isPashto ? 'پښتو (partial)' : isUrdu ? 'اردو' : 'EN'}</span>
+              <span>{isUrdu ? 'اردو' : 'EN'}</span>
             </button>
 
             <button
