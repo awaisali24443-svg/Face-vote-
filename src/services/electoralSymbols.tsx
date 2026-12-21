@@ -658,18 +658,29 @@ export function RealSymbolSVG({
 export function renderSymbolIcon(
   iconName: string,
   className = 'w-8 h-8',
-  signImageUrl?: string
+  signImageUrl?: string,
+  mono = false
 ): React.ReactElement {
-  if (signImageUrl && signImageUrl.trim() !== '') {
-    return (
+  const inner =
+    signImageUrl && signImageUrl.trim() !== '' ? (
       <img
         src={signImageUrl}
         alt={iconName}
         className={`${className} object-contain`}
         referrerPolicy="no-referrer"
       />
+    ) : (
+      <RealSymbolSVG iconName={iconName} className={className} />
     );
-  }
-
-  return <RealSymbolSVG iconName={iconName} className={className} />;
+  // Ballot paper is black print only: force any symbol (built-in SVG or
+  // officer-uploaded image) to a black line drawing, no colour logos.
+  if (!mono) return inner;
+  return (
+    <span
+      className="inline-flex"
+      style={{ filter: 'grayscale(1) contrast(1.7) brightness(0.72)' }}
+    >
+      {inner}
+    </span>
+  );
 }

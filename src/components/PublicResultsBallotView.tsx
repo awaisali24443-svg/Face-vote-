@@ -24,10 +24,13 @@ interface PublicResultsBallotViewProps {
   onGoToKiosk?: () => void;
 }
 
+// Backend may embargo public results: embargoed:true with zeroed counts.
+type ResultsResponse = PublicElectionResults & { embargoed?: boolean };
+
 export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = ({ onGoToKiosk }) => {
   const { isLight } = useTheme();
   const { isUrdu } = useLanguage();
-  const [results, setResults] = useState<PublicElectionResults | null>(null);
+  const [results, setResults] = useState<ResultsResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [isForm47PrintOpen, setIsForm47PrintOpen] = useState<boolean>(false);
@@ -41,10 +44,11 @@ export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = (
     try {
       const res = await fetch('/api/public/results');
       if (res.ok) {
-        const data: PublicElectionResults = await res.json();
+        const data: ResultsResponse = await res.json();
         setResults(data);
         setIsShowingSavedResults(false);
-        offlineStorage.saveResultsLocally(data);
+        // Never overwrite the saved offline copy with embargoed zeroes.
+        if (!data.embargoed) offlineStorage.saveResultsLocally(data);
         return;
       }
       throw new Error(`Results request failed: ${res.status}`);
@@ -82,6 +86,7 @@ export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = (
   }
 
   const candidatesList = results?.candidates || [];
+  const embargoed = !!results?.embargoed;
 
   return (
     <div className="w-full max-w-5xl mx-auto px-2 sm:px-4 py-3 sm:py-6 flex flex-col space-y-4 sm:space-y-6">
@@ -136,6 +141,7 @@ export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = (
 
         {/* Action buttons with clear labels */}
         <div className="flex items-center space-x-2 sm:space-x-3 self-end sm:self-auto">
+          {!embargoed && (
           <button
             onClick={() => {
               cyberSound.playClick();
@@ -144,8 +150,9 @@ export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = (
             className="px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs sm:text-sm flex items-center space-x-2 transition cursor-pointer shadow-md"
           >
             <Printer className="w-4 h-4" />
-            <span>{isUrdu ? 'پرنٹ فارم 47' : 'Print Form-47'}</span>
+            <span>{isUrdu ? 'پرنٹ نمونہ فارم 47' : 'Print Specimen Form-47 (Demo)'}</span>
           </button>
+          )}
 
           <button
             onClick={() => {
@@ -176,7 +183,20 @@ export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = (
         </div>
       </div>
 
-      {results?.integrity && (
+      <div role="note" className="w-full px-3 py-1.5 rounded-lg border border-amber-400 bg-amber-50 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200 font-bold text-[11px] text-center uppercase tracking-wide">
+        SPECIMEN — Demo candidates, not an official election
+      </div>
+
+      {embargoed && (
+        <div role="status" className={`w-full px-6 py-12 rounded-3xl border-2 text-center font-black text-lg sm:text-xl ${isLight ? 'bg-white border-amber-400 text-amber-900' : 'bg-slate-900 border-amber-500 text-amber-200'}`}>
+          Results embargoed until officer releases them
+          <p className={`mt-2 text-sm font-semibold ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
+            {isUrdu ? 'نتائج افسر کے جاری کرنے تک چھپے رہیں گے۔' : 'Vote counts are hidden while the embargo is on.'}
+          </p>
+        </div>
+      )}
+
+      {!embargoed && results?.integrity && (
         <div role="status" className={`w-full px-4 py-3 rounded-2xl border-2 font-bold text-sm flex items-center gap-2 ${results.integrity.valid ? 'bg-emerald-50 border-emerald-400 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200' : 'bg-rose-50 border-rose-500 text-rose-900 dark:bg-rose-950 dark:text-rose-200'}`}>
           <ShieldCheck className="w-5 h-5 shrink-0" />
           <span>{results.integrity.valid
@@ -186,6 +206,7 @@ export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = (
       )}
 
       {/* CANDIDATE RESULTS GRID (SYMBOL PICTURE & CANDIDATE NAME) */}
+      {!embargoed && (
       <div
         className={`w-full rounded-3xl border p-4 sm:p-6 md:p-8 relative overflow-hidden transition-all ${
           isLight
@@ -332,6 +353,8 @@ export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = (
         </div>
       </div>
 
+      )}
+
       {/* PRINT FORM 47 MODAL */}
       <PrintForm47Modal
         isOpen={isForm47PrintOpen}
@@ -342,6 +365,7 @@ export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = (
         constituency={results?.constituency || ''}
         district={'—'}
         pollingStationsCount={0}
+        embargoed={embargoed}
       />
     </div>
   );

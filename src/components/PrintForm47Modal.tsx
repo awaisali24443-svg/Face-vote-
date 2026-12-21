@@ -13,6 +13,7 @@ interface Form47Props {
   constituency?: string;
   district?: string;
   pollingStationsCount?: number;
+  embargoed?: boolean;
 }
 
 export const PrintForm47Modal: React.FC<Form47Props> = ({
@@ -24,6 +25,7 @@ export const PrintForm47Modal: React.FC<Form47Props> = ({
   constituency = '',
   district = '',
   pollingStationsCount = 0,
+  embargoed = false,
 }) => {
   if (!isOpen) return null;
 
@@ -58,7 +60,7 @@ export const PrintForm47Modal: React.FC<Form47Props> = ({
           <div className="flex items-center space-x-2">
             <FileText className="w-5 h-5 text-emerald-400" />
             <span className="text-sm font-bold tracking-wide">
-              Official Form-47: Provisional Consolidated Results of the Count
+              Specimen Form-47 (Demo)
             </span>
           </div>
           <div className="flex items-center space-x-2">
@@ -67,7 +69,7 @@ export const PrintForm47Modal: React.FC<Form47Props> = ({
               className="px-4 min-h-[44px] bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs flex items-center space-x-1.5 cursor-pointer transition shadow-lg"
             >
               <Printer className="w-4 h-4" />
-              <span>PRINT FORM-47 (پرنٹ فارم 47)</span>
+              <span>PRINT SPECIMEN FORM-47 (نمونہ فارم 47)</span>
             </button>
             <button
               onClick={onClose}
@@ -83,23 +85,26 @@ export const PrintForm47Modal: React.FC<Form47Props> = ({
         <div className="p-8 bg-white printable-area text-slate-900">
           {/* Header */}
           <div className="text-center border-b-2 border-slate-900 pb-4 mb-4">
-            <div className="text-xs uppercase tracking-widest font-bold text-slate-600">
-              ELECTION COMMISSION OF PAKISTAN
+            <div className="text-[10px] uppercase tracking-widest font-bold text-amber-700 border border-amber-400 rounded px-2 py-1 inline-block">
+              SPECIMEN — Demo candidates, not an official election
             </div>
-            <h1 className="text-xl font-black font-serif tracking-tight mt-1 text-slate-950">
-              FORM - 47
+            <h1 className="text-xl font-black font-serif tracking-tight mt-2 text-slate-950">
+              Specimen Form-47 (Demo)
             </h1>
-            <p className="text-xs italic text-slate-700">
-              [See Rule 84 of Elections Rules, 2017]
-            </p>
             <h2 className="text-sm font-bold uppercase tracking-wider mt-1 text-slate-900">
-              PROVISIONAL CONSOLIDATED STATEMENT OF THE RESULTS OF THE COUNT
+              Provisional consolidated statement of the results of the count (demo)
             </h2>
             <p className="text-xs font-urdu font-bold text-emerald-900 mt-0.5">
               فارم 47: نتائج کی ابتدائی غیر حتمی اور مجموعی تفصیل
             </p>
           </div>
 
+          {embargoed ? (
+            <div role="status" className="p-10 text-center font-black text-lg text-amber-900 border-2 border-amber-400 rounded-2xl bg-amber-50">
+              Results embargoed until officer releases them
+            </div>
+          ) : (
+          <>
           {/* Constituency Demographics */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 p-4 bg-slate-50 border border-slate-300 rounded-xl mb-6 text-xs">
             <div>
@@ -201,7 +206,7 @@ export const PrintForm47Modal: React.FC<Form47Props> = ({
             <div>
               <div className="h-14 border-b border-dashed border-slate-400 mb-1" />
               <span className="font-bold text-slate-900 block">Presiding Officer</span>
-              <span className="text-[10px] text-slate-500">Signature & Official Stamp</span>
+              <span className="text-[10px] text-slate-500">Demo signature</span>
             </div>
 
             <div className="flex flex-col items-center justify-end">
@@ -214,9 +219,11 @@ export const PrintForm47Modal: React.FC<Form47Props> = ({
             <div>
               <div className="h-14 border-b border-dashed border-slate-400 mb-1" />
               <span className="font-bold text-slate-900 block">Returning Officer{constituency ? ` (${constituency})` : ''}</span>
-              <span className="text-[10px] text-slate-500">Signature & Verification Seal</span>
+              <span className="text-[10px] text-slate-500">Demo signature</span>
             </div>
           </div>
+          </>
+          )}
         </div>
       </div>
     </div>

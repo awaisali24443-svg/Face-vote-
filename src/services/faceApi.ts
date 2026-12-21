@@ -816,3 +816,51 @@ export function evaluateMicroMotion(history: FacialMotionSnapshot[]): MicroMotio
     reason: isStaticSpoof ? 'STATIC_PHOTO_SUSPECTED' : 'AWAITING_MOTION',
   };
 }
+
+/* ------------------------------------------------------------------ */
+/* Optional head-turn bonus (v1.6) — NON-BLOCKING by design.           */
+/*                                                                     */
+/* Easy + working beats security at the expo (Awais): check-in uses    */
+/* the proven blink / micro-motion check, and turning the head is      */
+/* only a decorative bonus tick in the UI. Nothing here may gate,      */
+/* delay, or fail a voter. Pure + exported for unit testing with       */
+/* synthetic landmarks.                                                */
+/* ------------------------------------------------------------------ */
+
+/** Head-turn direction from the VOTER's point of view (their left/right). */
+export type HeadTurnDirection = 'left' | 'right';
+export type HeadTurnReading = HeadTurnDirection | 'center';
+
+/**
+ * Normalized nose offset: (noseX - eyeMidpointX) / interEyeDistance.
+ * Frontal face ≈ 0. Landmarks are in raw camera coordinates, where the
+ * voter's left is the image's right, so a POSITIVE offset means the
+ * voter turned toward THEIR left (which is also screen-left in the
+ * mirrored preview). Returns null when landmarks are unusable.
+ */
+export function headTurnOffset(landmarks: any): number | null {
+  const p = landmarks?.positions;
+  if (!p || p.length < 48) return null;
+  const leftEyeX = (p[36].x + p[39].x) / 2;
+  const rightEyeX = (p[42].x + p[45].x) / 2;
+  const interEye = Math.abs(rightEyeX - leftEyeX);
+  if (!Number.isFinite(interEye) || interEye < 8) return null;
+  // Average nose bridge (30) and nose base (33) for a steadier reading.
+  const noseX = p[33] ? (p[30].x + p[33].x) / 2 : p[30].x;
+  const offset = (noseX - (leftEyeX + rightEyeX) / 2) / interEye;
+  return Number.isFinite(offset) ? offset : null;
+}
+
+/** ~0.15 ≈ a 12° turn: small for a person, far above detector noise. */
+export const HEAD_TURN_OFFSET_THRESHOLD = 0.15;
+
+export function detectHeadTurn(
+  landmarks: any,
+  threshold: number = HEAD_TURN_OFFSET_THRESHOLD
+): HeadTurnReading {
+  const offset = headTurnOffset(landmarks);
+  if (offset === null) return 'center';
+  if (offset >= threshold) return 'left';
+  if (offset <= -threshold) return 'right';
+  return 'center';
+}
