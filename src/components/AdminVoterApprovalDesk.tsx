@@ -83,12 +83,12 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
               </span>
             </div>
             <h2 className={`text-xl font-black tracking-wide uppercase font-display mt-0.5 ${isLight ? 'text-slate-900' : 'text-white'}`}>
-              {isUrdu ? 'سرکاری انتخابی ووٹر لسٹ و بائیو میٹرک ریکارڈ' : 'Official Electoral Roll & Biometric Roster'}
+              {isUrdu ? 'سرکاری انتخابی ووٹر لسٹ و بائیو میٹرک ریکارڈ' : 'Electoral Roll & Biometric Roster (Demo)'}
             </h2>
             <p className={`text-xs mt-1 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
               {isUrdu
                 ? 'تمام رجسٹرڈ شہری آئینی طور پر ووٹ کے اہل ہیں۔ ووٹنگ کے بعد ریکارڈ شفاف اور غیر متبدل رہتا ہے۔'
-                : 'Registered voters enrolled by the officer. Cast ballots are hash-chained and cannot be changed.'}
+                : 'Registered voters enrolled by the officer. Cast ballots are hash-chained and cannot be edited — only a full officer reset can clear them.'}
             </p>
           </div>
 
@@ -99,7 +99,7 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
             }`}>
               <ShieldCheck className="w-4 h-4 text-emerald-500" />
               <span className="font-bold text-[11px]">
-                {isUrdu ? 'غیر متبدل انتخابی لیجر' : 'IMMUTABLE ELECTORAL ROLL'}
+                {isUrdu ? 'غیر متبدل انتخابی لیجر' : 'HASH-CHAINED ELECTORAL ROLL'}
               </span>
             </div>
 
@@ -292,7 +292,7 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
                         )}
                       </div>
                       <div className={`text-[10px] mt-0.5 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
-                        {voter.polling_station || 'Polling Station #42 (Lahore)'}
+                        {voter.polling_station || 'Station not assigned'}
                       </div>
                     </div>
                   </div>
@@ -364,7 +364,7 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
                           ? 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-800'
                           : 'bg-slate-950 border-slate-700 hover:border-slate-500 text-slate-200'
                       }`}
-                      title={isUrdu ? 'سرکاری ووٹر پرچہ پرنٹ کریں' : 'Print Official Voter Card'}
+                      title={isUrdu ? 'ووٹر پرچہ پرنٹ کریں' : 'Print Voter Card (Specimen)'}
                     >
                       <Printer className="w-3.5 h-3.5 text-cyan-500" />
                       <span>{isUrdu ? 'پرچہ پرنٹ' : 'PRINT CARD'}</span>
@@ -432,7 +432,7 @@ export const AdminVoterApprovalDesk: React.FC<AdminVoterApprovalDeskProps> = ({
               <div className={`absolute top-2 left-2 px-2 py-0.5 rounded border text-[10px] font-bold ${
                 isLight ? 'bg-white/90 border-cyan-400 text-cyan-800' : 'bg-slate-950/80 border-cyan-500 text-cyan-300'
               }`}>
-                {isUrdu ? 'اعلیٰ کوالٹی بائیو میٹرک تصویر' : 'HIGH-RESOLUTION OPTICAL SAMPLE'}
+                {isUrdu ? 'اعلیٰ کوالٹی بائیو میٹرک تصویر' : 'PHOTO ON RECORD'}
               </div>
             </div>
 

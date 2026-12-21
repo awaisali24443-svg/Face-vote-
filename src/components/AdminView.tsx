@@ -69,6 +69,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
   const [isLocked, setIsLocked] = useState<boolean>(true);
   const [enteredPin, setEnteredPin] = useState<string>('');
   const [pinError, setPinError] = useState<boolean>(false);
+  const [pinErrorMsg, setPinErrorMsg] = useState<string | null>(null);
 
   // Vector Matrix modal for inspecting enrolled voters
   const [inspectedVoter, setInspectedVoter] = useState<{ name: string; embedding?: number[] } | null>(null);
@@ -394,7 +395,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
     try {
       const backup = await fetchBackupData();
       downloadJsonFile(backup, `facevote-backup-${new Date().toISOString().slice(0, 10)}.json`);
-      setBackupMessage({ ok: true, text: 'Backup downloaded. Keep this file safe.' });
+      setBackupMessage({ ok: true, text: 'Plain backup downloaded — it contains voter data anyone with the file can read. Keep it private, or use encrypted backup.' });
       cyberSound.playAccessGranted();
       await postBackupExportAuditNote();
     } catch (err: any) {
@@ -501,10 +502,12 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
       } else {
         cyberSound.playSecurityAlarm();
         setPinError(true);
+        setPinErrorMsg(res.status === 429 ? 'Too many wrong attempts. Wait a few minutes, then try again.' : res.status === 401 ? 'Wrong PIN. Please try again.' : 'Could not check PIN (system error). Please retry.');
       }
     } catch {
       cyberSound.playSecurityAlarm();
       setPinError(true);
+      setPinErrorMsg('Cannot reach the system — PIN was not checked. Please retry.');
     }
   };
 
@@ -533,12 +536,12 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
               {isUrdu ? 'مخصوص سیکیورٹی زون' : 'RESTRICTED SECURITY ZONE'}
             </span>
             <h2 className={`text-xl font-bold tracking-wider uppercase font-display mt-2 ${isLight ? 'text-slate-900' : 'text-white'}`}>
-              {isUrdu ? 'پریذائیڈنگ آفیسر سیکیورٹی لاک' : 'Election Authority Lock'}
+              {isUrdu ? 'پریذائیڈنگ آفیسر سیکیورٹی لاک' : 'Officer Lock'}
             </h2>
             <p className={`text-xs mt-1 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
               {isUrdu
                 ? 'ووٹر اندراج، امیدواران کی فہرست اور انتخابی گنتی کے لیے پریذائیڈنگ آفیسر کا پن کوڈ درج کریں۔'
-                : 'Enter authorized Returning Officer PIN to access voter enrollment, candidate setup, and ballot audits.'}
+                : 'Enter the officer PIN to access voter enrollment, candidate setup, and results.'}
             </p>
           </div>
 
@@ -564,7 +567,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ initialSubTab = 'enrollmen
 
               {pinError && (
                 <div className="text-xs text-rose-500 mt-2 font-bold">
-                  {isUrdu ? 'رسائی مسترد: غلط پن کوڈ۔' : 'ACCESS DENIED: Invalid Official PIN.'}
+                  {pinErrorMsg || (isUrdu ? 'غلط پن کوڈ۔ دوبارہ کوشش کریں۔' : 'Wrong PIN. Please try again.')}
                 </div>
               )}
             </div>

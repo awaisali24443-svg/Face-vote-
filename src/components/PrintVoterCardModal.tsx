@@ -94,11 +94,11 @@ export const PrintVoterCardModal: React.FC<PrintVoterCardModalProps> = ({
                   ) : (
                     <div className="text-center p-2">
                       <span className="text-2xl font-bold text-slate-400">{voter.name.charAt(0)}</span>
-                      <span className="block text-[9px] text-slate-400">PHOTO ON RECORD</span>
+                      <span className="block text-[9px] text-slate-400">NO PHOTO</span>
                     </div>
                   )}
                   <div className="absolute bottom-0 inset-x-0 bg-emerald-900/90 text-white text-[8px] text-center py-0.5 font-bold uppercase">
-                    {voter.nadra_verified ? 'OFFICER-MARKED NADRA VERIFIED' : 'FACEVOTE REGISTERED VOTER'}
+                    {voter.nadra_verified ? 'OFFICER CHECKED CNIC CARD — NOT NADRA-VERIFIED' : 'FACEVOTE REGISTERED VOTER'}
                   </div>
                 </div>
                 <div className="mt-2 text-center">

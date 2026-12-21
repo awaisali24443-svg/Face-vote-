@@ -103,7 +103,7 @@ const TAGLINE_URDU_MAP: Record<string, string> = {
     'سوشل سیکیورٹی نیٹ، بینظیر انکم سپورٹ، دیہی صحت کی سہولیات اور محنت کشوں کے حقوق۔',
   'Honest municipal leadership, clean drinking water filtration, and youth IT training programs.':
     'دیانت دار بلدیاتی قیادت، پینے کا صاف پانی اور نوجوانوں کے لیے مفت آئی ٹی ٹریننگ۔',
-  'Grassroots constituency representation, IT innovation hubs, and community welfare in NA-127.':
+  'Student developer from Shabqadar, Khyber Pakhtunkhwa — FaceVote creator (demo candidate).':
     'حلقہ این اے 127 میں نچلی سطح پر مخلصانہ نمائندگی، آئی ٹی حب اور عوامی فلاح و بہبود۔',
 };
 

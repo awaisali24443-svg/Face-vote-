@@ -296,7 +296,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
       // required here (same as enrolment) — a cropped face must not match.
       const descriptorResult = await extractAveragedFaceDescriptor(videoRef.current, 3, true);
       if (!descriptorResult || !descriptorResult.embedding) {
-        setStatus('not_registered');
+        setStatus('liveness_failed');
         return;
       }
 
@@ -339,9 +339,10 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
             setStatus('not_registered');
             return;
           }
-          // Non-OK server answer is also a verdict, not a transport failure.
+          // Non-OK (500/429/etc) is a system error, NOT proof the voter
+          // is unregistered — never tell a registered voter to re-enroll.
           cyberSound.playSecurityAlarm();
-          setStatus('not_registered');
+          setStatus('match_error');
           return;
         } catch (netErr) {
           console.warn('Network matching unreachable, using offline biometric database:', netErr);
@@ -372,7 +373,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
       }
     } catch (err) {
       console.warn('Matching error:', err);
-      setStatus('not_registered');
+      setStatus('match_error');
     } finally {
       setIsLivenessActive(false);
     }
@@ -569,7 +570,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
               <UserX className="w-8 h-8" />
             </div>
             <h2 className={`text-xl sm:text-2xl font-black ${isLight ? 'text-slate-900' : 'text-white'}`}>
-              {L('No voters registered yet', 'ابھی کوئی ووٹر رجسٹرڈ نہیں ہے', 'لا هیڅ رایه ورکوونکی ثبت نه دی')}
+              {rollCounts && rollCounts.registered > 0 ? L('Voters registered, none approved yet', 'ووٹر رجسٹرڈ ہیں، ابھی کوئی منظور نہیں', 'رایه ورکوونکي ثبت دي، لا هیڅ منظور نه دی') : L('No voters registered yet', 'ابھی کوئی ووٹر رجسٹرڈ نہیں ہے', 'لا هیڅ رایه ورکوونکی ثبت نه دی')}
             </h2>
             <p className={`mt-3 text-sm sm:text-base leading-relaxed ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
               {isUrdu
@@ -610,9 +611,14 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
         kioskLanguage={lang}
         onStartCastVote={() => {
           if (!rollCounts) {
-            // Roll counts not loaded yet: do not open a camera that may
-            // have nobody to match. Wait for /api/config, then tap again.
             cyberSound.playClick();
+            fetch('/api/config').then((r) => (r.ok ? r.json() : null)).then((data) => {
+              if (data && typeof data.approved_voters === 'number') {
+                const counts = { registered: data.registered_voters ?? 0, approved: data.approved_voters };
+                setRollCounts(counts);
+                if (counts.approved === 0) setShowNoVoters(true); else setIsKioskMode(false);
+              } else setShowNoVoters(true);
+            }).catch(() => setShowNoVoters(true));
             return;
           }
           if (rollCounts.approved === 0) {
@@ -960,7 +966,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
             </h2>
 
             <div className="text-xl font-bold my-3">{matchedVoter.name}</div>
-
+            <p className="text-base font-semibold opacity-80">{L('One person, one vote. If this is wrong, please see the officer.', 'ایک شخص، ایک ووٹ۔ اگر یہ غلط ہے تو افسر سے ملیں۔', 'یو کس، یوه رایه۔ که غلط وي، له افسر سره وګورئ۔')}</p>
             <div className="mt-6">
               <button
                 onClick={handleBackToKiosk}
@@ -974,7 +980,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
       )}
 
       {/* 3. NOT REGISTERED MODAL */}
-      {status === 'not_registered' && (
+      {(status === 'not_registered' || status === 'match_error') && (
         <div
           id="not-registered-modal-backdrop"
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fade-in"
@@ -991,11 +997,11 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
             </div>
 
             <h2 className="text-xl sm:text-2xl font-black font-display text-amber-600 dark:text-amber-400">
-              {L('Your name is not in the list', 'آپ کا نام فہرست میں نہیں ہے', 'ستاسو نوم په لیست کې نشته')}
+              {status === 'match_error' ? L('We could not check the list', 'فہرست چیک نہیں ہو سکی', 'لیست ونه کتل شو') : L('Your name is not in the list', 'آپ کا نام فہرست میں نہیں ہے', 'ستاسو نوم په لیست کې نشته')}
             </h2>
 
             <p className="text-base sm:text-lg font-bold opacity-80 mt-2">
-              {L('Register first. Then vote.', 'پہلے رجسٹر کریں۔ پھر ووٹ ڈالیں۔', 'لومړی ثبت کړئ۔ بیا رایه ورکړئ۔')}
+              {status === 'match_error' ? L('Please tap Retry, or ask the officer for help. Do not register again.', 'دوبارہ کوشش کریں یا افسر سے مدد لیں۔ دوبارہ رجسٹر نہ کریں۔', 'بیا هڅه وکړئ یا له افسر څخه مرسته وغواړئ۔') : L('Register first. Then vote.', 'پہلے رجسٹر کریں۔ پھر ووٹ ڈالیں۔', 'لومړی ثبت کړئ۔ بیا رایه ورکړئ۔')}
             </p>
             <div className="mt-6 flex flex-col space-y-3">
               <button

@@ -117,7 +117,7 @@ export const CandidateImageScannerModal: React.FC<CandidateImageScannerModalProp
         sign_icon: 'bat',
         tagline: 'Empowering youth, judicial transparency, anti-corruption reforms, and citizen digital governance.',
         taglineUrdu: 'نوجوانوں کی خودمختاری، عدالتی شفافیت اور جدید ڈیجیٹل گورننس۔',
-        summary: 'Official ECP nomination banner with Cricket Bat symbol.',
+        summary: 'Demo nomination banner with Cricket Bat symbol.',
       },
     },
     {
@@ -132,7 +132,7 @@ export const CandidateImageScannerModal: React.FC<CandidateImageScannerModalProp
         sign_icon: 'lion',
         tagline: 'Economic growth corridors, national motorways, power infrastructure, and industrial revitalization.',
         taglineUrdu: 'معاشی ترقیاتی راہداریاں، موٹرویز کا جدید نیٹ ورک اور صنعتی بحالی۔',
-        summary: 'Constituency NA-127 rally poster featuring Tiger emblem.',
+        summary: 'Demo rally poster featuring Tiger emblem.',
       },
     },
     {

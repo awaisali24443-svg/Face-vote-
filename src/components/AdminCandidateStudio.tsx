@@ -53,7 +53,7 @@ export const AdminCandidateStudio: React.FC<AdminCandidateStudioProps> = ({
     config?.title || 'TECH EXPO 2026 GENERAL ELECTION'
   );
   const [electionSubtitle, setElectionSubtitle] = useState<string>(
-    config?.subtitle || 'Official Biometric Polling Station #01'
+    config?.subtitle || 'Demo Biometric Polling Station'
   );
   const [configSaved, setConfigSaved] = useState<boolean>(false);
   const [isSavingConfig, setIsSavingConfig] = useState<boolean>(false);
@@ -197,7 +197,7 @@ export const AdminCandidateStudio: React.FC<AdminCandidateStudioProps> = ({
               Ballot Paper & Candidate Studio
             </h2>
             <p className={`text-xs mt-1 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
-              Configure ballot paper title, add candidates, assign official electoral signs, upload photos, and freeze ballot paper.
+              Configure ballot paper title, add demo candidates, assign electoral signs, upload photos, and freeze ballot paper.
             </p>
           </div>
 
@@ -298,7 +298,7 @@ export const AdminCandidateStudio: React.FC<AdminCandidateStudioProps> = ({
               type="text"
               value={electionTitle}
               onChange={(e) => setElectionTitle(e.target.value)}
-              placeholder="e.g. TECH EXPO 2026 GENERAL ELECTION"
+              placeholder="e.g. SPECIMEN GENERAL ELECTION (DEMO)"
               className={`w-full px-3.5 py-2 rounded-xl border text-xs focus:outline-none transition ${
                 isLight
                   ? 'bg-slate-50 border-slate-300 text-slate-900 focus:bg-white focus:border-cyan-500'
@@ -359,7 +359,7 @@ export const AdminCandidateStudio: React.FC<AdminCandidateStudioProps> = ({
             <span className={`text-[10px] uppercase font-bold tracking-widest px-3 py-1 rounded border ${
               isLight ? 'text-cyan-800 bg-cyan-100 border-cyan-300' : 'text-cyan-400 bg-cyan-950 border-cyan-800'
             }`}>
-              OFFICIAL BALLOT SHEET PREVIEW &bull; BOOTH VIEWPORT
+              SPECIMEN BALLOT SHEET PREVIEW &bull; BOOTH VIEW
             </span>
             <h2 className={`text-2xl font-black tracking-wider uppercase font-display mt-2 ${isLight ? 'text-slate-900' : 'text-white'}`}>
               {electionTitle}
@@ -431,7 +431,7 @@ export const AdminCandidateStudio: React.FC<AdminCandidateStudioProps> = ({
       {/* Candidate Management Grid */}
       <div className="space-y-3">
         <div className={`flex items-center justify-between text-xs px-1 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
-          <span>{candidateList.length} Official Nominees on Ballot Paper</span>
+          <span>{candidateList.length} Demo Candidates on Ballot Paper (Specimen)</span>
           <span className={`text-[11px] ${isLight ? 'text-slate-500' : 'text-slate-500'}`}>Order reflects position on physical/digital ballot sheet</span>
         </div>
 

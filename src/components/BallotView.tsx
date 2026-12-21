@@ -17,6 +17,7 @@ import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
 import { offlineStorage } from '../services/offlineStorage';
 import { isDeviceMode } from '../services/deviceMode';
+import { saveReceipt, shareReceipt, type ReceiptData } from '../services/receipt';
 
 interface BallotViewProps {
   voter: Voter;
@@ -50,6 +51,9 @@ export const BallotView: React.FC<BallotViewProps> = ({
   const [submissionMode, setSubmissionMode] = useState<'online' | 'offline'>('online');
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [receiptCode, setReceiptCode] = useState<string | null>(null);
+  const [chainCode, setChainCode] = useState<string | null>(null);
+  const [castAt, setCastAt] = useState<string>(new Date().toISOString());
+  const [receiptMsg, setReceiptMsg] = useState<string | null>(null);
 
   // Load candidates from backend or local cache
   useEffect(() => {
@@ -124,10 +128,10 @@ export const BallotView: React.FC<BallotViewProps> = ({
     // queue, voter is NOT marked voted. Banner/watermark stay visible.
     if (demoMode) {
       setSubmissionMode('online');
-      setReceiptCode('DEMO');
+      setReceiptCode('DEMO'); setCastAt(new Date().toISOString());
       cyberSound.playVoteSuccess();
       setVoteSuccess(true);
-      setTimeout(() => finishVote(`DEMO MODE practice — no real ballot was cast (${voter.name})`), 4000);
+      setTimeout(() => finishVote(`DEMO MODE practice — no real ballot was cast (${voter.name})`), 20000);
       return;
     }
 
@@ -159,6 +163,8 @@ export const BallotView: React.FC<BallotViewProps> = ({
                 ? data.receiptHash.slice(0, 16).toUpperCase()
                 : null;
             setReceiptCode(shortReceipt);
+            setChainCode(typeof data.chainHash === 'string' ? data.chainHash.slice(0, 16).toUpperCase() : null);
+            setCastAt(data.ballot?.cast_at || new Date().toISOString());
             setVoteSuccess(true);
             setTimeout(() => {
               finishVote(
@@ -168,7 +174,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
                     : `${voter.name} — Receipt: ${shortReceipt}`
                   : `${voter.name}`
               );
-            }, 6000);
+            }, 20000);
             return;
           }
         }
@@ -207,17 +213,18 @@ export const BallotView: React.FC<BallotViewProps> = ({
         finishVote(
           isUrdu ? `آف لائن محفوظ — ${voter.name}` : `Offline saved — ${voter.name}`
         );
-      }, 6000);
+      }, 20000);
     } catch {
       setIsSubmitting(false);
       cyberSound.playSecurityAlarm();
     }
   };
 
-  const constituencyLabel = voter.constituency || '—';
+  const constituencyLabel = voter.constituency || 'Specimen Constituency (Demo)';
   const pollingStationLabel =
-    voter.polling_station || '—';
+    voter.polling_station || 'Demo Polling Station';
 
+  const receiptData: ReceiptData = { receiptCode: receiptCode || 'DEMO', chainCode: chainCode || undefined, constituency: constituencyLabel, pollingStation: pollingStationLabel, castAt, demo: demoMode };
   return (
     <div className="w-full max-w-5xl mx-auto px-2 sm:px-4 py-3 sm:py-6">
       {demoMode && (
@@ -284,6 +291,14 @@ export const BallotView: React.FC<BallotViewProps> = ({
               {isUrdu ? 'آف لائن موڈ میں رسید کوڈ دستیاب نہیں' : 'No receipt code in offline mode — an officer will review this saved vote.'}
             </p>
           )}
+          {receiptCode && (
+            <div className="mt-6 grid grid-cols-2 gap-3">
+              <button onClick={async () => { await saveReceipt(receiptData); setReceiptMsg(isUrdu ? 'رسید محفوظ ہو گئی ✓' : 'Receipt saved ✓'); }} className="min-h-[72px] px-4 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xl shadow-lg cursor-pointer">⬇ {isUrdu ? 'رسید محفوظ کریں' : 'Save Receipt'}</button>
+              <button onClick={async () => { const r = await shareReceipt(receiptData); setReceiptMsg(r === 'copied' ? 'Receipt copied — paste anywhere ✓' : r === 'downloaded' ? 'Receipt saved ✓' : 'Receipt shared ✓'); }} className="min-h-[72px] px-4 rounded-2xl bg-violet-600 hover:bg-violet-500 text-white font-black text-xl shadow-lg cursor-pointer">↗ {isUrdu ? 'رسید شیئر کریں' : 'Share Receipt'}</button>
+            </div>
+          )}
+          {receiptMsg && <p className="mt-3 text-base font-black text-emerald-600 dark:text-emerald-400">{receiptMsg}</p>}
+          <p className={`mt-3 text-xs font-semibold ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>Receipt shows no candidate name — nobody can force you to prove your vote.</p>
           <button
             onClick={() => finishVote(receiptCode ? (isUrdu ? `${voter.name} — رسید: ${receiptCode}` : `${voter.name} — Receipt: ${receiptCode}`) : voter.name)}
             className="mt-6 w-full min-h-[64px] px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xl shadow-lg cursor-pointer"
@@ -420,7 +435,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
                         <p className="text-base sm:text-xl font-black leading-tight">الیکشن کمیشن آف پاکستان</p>
                       </div>
                       <div className="w-20 text-right">
-                        <p className="text-[8px] sm:text-[9px] font-black uppercase tracking-wide">Nine-Matrix Seal</p>
+                        <p className="text-[8px] sm:text-[9px] font-black uppercase tracking-wide">Official Code Mark</p>
                         <div className="inline-grid grid-cols-3 gap-1 border border-emerald-950/70 bg-white/50 p-1.5">
                           {Array.from({ length: 9 }).map((_, i) => (
                             <span key={i} className="w-1.5 h-1.5 rounded-full bg-emerald-950" />
