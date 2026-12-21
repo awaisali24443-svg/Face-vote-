@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   CheckCircle2,
   Vote,
@@ -40,6 +40,10 @@ export const BallotView: React.FC<BallotViewProps> = ({
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [selectedChoice, setSelectedChoice] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [showConfirm, setShowConfirm] = useState<boolean>(false);
+  const [castChoice, setCastChoice] = useState<string | null>(null);
+  const finishedRef = useRef(false);
+  const finishVote = (message: string) => { if (!finishedRef.current) { finishedRef.current = true; onVoteComplete(message); } };
   const [voteSuccess, setVoteSuccess] = useState<boolean>(false);
   const [submissionMode, setSubmissionMode] = useState<'online' | 'offline'>('online');
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -97,6 +101,8 @@ export const BallotView: React.FC<BallotViewProps> = ({
 
   // Handle choice selection with audio stamp
   const handleSelectChoice = (choiceName: string) => {
+    if (isSubmitting || voteSuccess) return;
+    setShowConfirm(false);
     cyberSound.playClick();
     cyberSound.playStampSound();
     setSelectedChoice(choiceName);
@@ -140,16 +146,17 @@ export const BallotView: React.FC<BallotViewProps> = ({
                 ? data.receiptHash.slice(0, 16).toUpperCase()
                 : null;
             setReceiptCode(shortReceipt);
+            setCastChoice(selectedChoice);
             setVoteSuccess(true);
             setTimeout(() => {
-              onVoteComplete(
+              finishVote(
                 shortReceipt
                   ? isUrdu
                     ? `${voter.name} — رسید: ${shortReceipt}`
                     : `${voter.name} — Receipt: ${shortReceipt}`
                   : `${voter.name}`
               );
-            }, 1800);
+            }, 12000);
             return;
           }
         }
@@ -183,12 +190,13 @@ export const BallotView: React.FC<BallotViewProps> = ({
       setSubmissionMode('offline');
       offlineStorage.recordOfflineVote(voter.id, selectedChoice, ballotToken || undefined);
       cyberSound.playVoteSuccess();
+      setCastChoice(selectedChoice);
       setVoteSuccess(true);
       setTimeout(() => {
-        onVoteComplete(
+        finishVote(
           isUrdu ? `آف لائن محفوظ — ${voter.name}` : `Offline saved — ${voter.name}`
         );
-      }, 2600);
+      }, 12000);
     } catch {
       setIsSubmitting(false);
       cyberSound.playSecurityAlarm();
@@ -228,6 +236,11 @@ export const BallotView: React.FC<BallotViewProps> = ({
           <p className="text-base sm:text-lg font-bold text-emerald-600 dark:text-emerald-400 mt-2">
             {voter.name}
           </p>
+          {castChoice && (
+            <p className={`text-base sm:text-lg font-black mt-1 ${isLight ? 'text-blue-950' : 'text-white'}`}>
+              {isUrdu ? 'آپ کا ووٹ: ' : 'Your vote: '}{getLocalizedCandidateName(castChoice, isUrdu)}
+            </p>
+          )}
           <p className={`text-sm sm:text-base font-semibold mt-3 ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
             {submissionMode === 'offline'
               ? (isUrdu
@@ -251,6 +264,12 @@ export const BallotView: React.FC<BallotViewProps> = ({
               </div>
             </div>
           )}
+          <button
+            onClick={() => finishVote(receiptCode ? (isUrdu ? `${voter.name} — رسید: ${receiptCode}` : `${voter.name} — Receipt: ${receiptCode}`) : voter.name)}
+            className="mt-6 w-full min-h-[52px] px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-base shadow-lg cursor-pointer"
+          >
+            {isUrdu ? 'ٹھیک ہے — مکمل' : 'Done'}
+          </button>
         </div>
       ) : (
         <div className="space-y-4 sm:space-y-6">
@@ -290,7 +309,9 @@ export const BallotView: React.FC<BallotViewProps> = ({
             {/* Return / Cancel Button */}
             <button
               id="ballot-exit-btn"
+              disabled={isSubmitting}
               onClick={() => {
+                if (isSubmitting) return;
                 cyberSound.playClick();
                 onCancel();
               }}
@@ -450,9 +471,9 @@ export const BallotView: React.FC<BallotViewProps> = ({
                               {candidate.name}
                             </h3>
                             {urduName !== candidate.name && (
-                              <p className="text-sm sm:text-lg font-bold leading-snug truncate">{urduName}</p>
+                              <p className="text-sm sm:text-lg font-bold leading-snug break-words">{urduName}</p>
                             )}
-                            <p className="text-[10px] sm:text-xs font-bold text-slate-700 truncate">
+                            <p className="text-[10px] sm:text-xs font-bold text-slate-700 break-words">
                               {candidate.party}
                               {urduParty !== candidate.party ? ` — ${urduParty}` : ''}
                             </p>
@@ -485,7 +506,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
                               }`}
                             >
                               {isSelected ? (
-                                <div className="flex flex-col items-center justify-center border-[3px] border-blue-900 text-blue-900 rounded-full w-14 h-14 sm:w-[4.2rem] sm:h-[4.2rem] -rotate-12 bg-white/60">
+                                <div className="flex flex-col items-center justify-center border-[3px] border-blue-900 text-blue-900 rounded-full w-11 h-11 sm:w-[4.2rem] sm:h-[4.2rem] -rotate-12 bg-white/60">
                                   <Stamp className="w-5 h-5 sm:w-6 sm:h-6" />
                                   <span className="text-[8px] sm:text-[9px] font-black tracking-widest">VOTED</span>
                                 </div>
@@ -510,8 +531,8 @@ export const BallotView: React.FC<BallotViewProps> = ({
                   </div>
 
                   {/* FOOTER */}
-                  <div className="mt-3 border-t-2 border-dashed border-emerald-950/60 pt-2 flex flex-wrap items-center justify-between gap-2 text-[9px] sm:text-[10px] font-bold">
-                    <span>After stamping, fold the paper vertically and put it in the ballot box.</span>
+                  <div className="mt-3 border-t-2 border-dashed border-emerald-950/60 pt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs font-black">
+                    <span>Stamp one candidate only, then press Cast Vote below.</span>
                     <span className="uppercase tracking-widest">Specimen for demonstration</span>
                   </div>
                 </div>
@@ -522,6 +543,16 @@ export const BallotView: React.FC<BallotViewProps> = ({
           {submitError && (
             <div className="p-3.5 rounded-2xl bg-rose-500/10 border-2 border-rose-500 text-rose-600 dark:text-rose-300 text-sm font-bold text-center">
               {submitError}
+            </div>
+          )}
+
+          {showConfirm && selectedChoice && !isSubmitting && (
+            <div role="alert" className="p-4 rounded-2xl bg-amber-500/15 border-2 border-amber-500 text-center">
+              <p className="font-black text-base sm:text-lg">
+                {isUrdu ? 'کیا آپ یقینی ہیں؟ آپ کا ووٹ: ' : 'Are you sure? Your vote: '}
+                {getLocalizedCandidateName(selectedChoice, isUrdu)}
+              </p>
+              <p className="text-sm font-semibold mt-1">{isUrdu ? 'ووٹ ڈالنے کے بعد اسے تبدیل نہیں کیا جا سکتا۔' : 'A cast vote cannot be changed. Tap Confirm below, or tap another candidate to change.'}</p>
             </div>
           )}
 
@@ -556,6 +587,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
                   onClick={() => {
                     cyberSound.playClick();
                     setSelectedChoice(null);
+                    setShowConfirm(false);
                   }}
                   disabled={isSubmitting}
                   className={`px-4 min-h-[48px] py-3 rounded-2xl border flex items-center space-x-1.5 font-bold text-xs sm:text-sm cursor-pointer transition ${
@@ -571,7 +603,7 @@ export const BallotView: React.FC<BallotViewProps> = ({
 
               <button
                 id="submit-ballot-btn"
-                onClick={handleSubmitVote}
+                onClick={() => { if (!showConfirm) { cyberSound.playClick(); setShowConfirm(true); } else { handleSubmitVote(); } }}
                 disabled={!selectedChoice || isSubmitting}
                 className={`px-6 py-3.5 sm:py-4 rounded-2xl font-black text-sm sm:text-base flex items-center space-x-2.5 shadow-xl transition-all cursor-pointer ${
                   !selectedChoice || isSubmitting
@@ -587,6 +619,8 @@ export const BallotView: React.FC<BallotViewProps> = ({
                     ? isUrdu
                       ? 'ووٹ درج ہو رہا ہے...'
                       : 'Casting Vote...'
+                    : showConfirm
+                    ? isUrdu ? 'تصدیق کریں — ووٹ ڈالیں' : 'Confirm — Cast Vote'
                     : isUrdu
                     ? 'ووٹ ڈالیں'
                     : 'Cast Vote'}

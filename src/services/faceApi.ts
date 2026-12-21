@@ -58,6 +58,17 @@ export interface DetectionResult {
   ear?: number;
 }
 
+// Resolve the local face-model directory from the page's own path, so the
+// same build works at domain root (/models), on a GitHub Pages subpath
+// (/Face-vote-/models), on the rawcdn demo (/<commit>/models) and in the
+// APK shell (https://facevote.app/models). BASE_URL alone broke the Pages
+// subpath: a root build requested /models there and fell back to the CDN.
+export function resolveFaceModelUri(pathname: string): string {
+  const path = pathname || '/';
+  const dir = path.endsWith('/') ? path : path.slice(0, path.lastIndexOf('/') + 1) || '/';
+  return `${dir}models`;
+}
+
 let modelsLoaded = false;
 let loadPromise: Promise<boolean> | null = null;
 let tinyOptionsFast: any = null;
@@ -81,10 +92,7 @@ export async function loadFaceApiModels(): Promise<boolean> {
     }
 
     const faceapi = window.faceapi;
-    // BASE_URL is '/' on Render/local and '/Face-vote-/' for the optional
-    // Pages build. Keeping this relative to the deployed base lets the
-    // service worker serve the same local model files while offline.
-    const localUri = `${import.meta.env.BASE_URL}models`;
+    const localUri = resolveFaceModelUri(window.location.pathname);
     const cdnUri = 'https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@0.22.2/weights';
 
     try {
@@ -100,7 +108,7 @@ export async function loadFaceApiModels(): Promise<boolean> {
       warmupPipeline().catch(() => {});
       return true;
     } catch (localErr) {
-      console.warn('Could not load models from /models, trying CDN fallback:', localErr);
+      console.warn(`Could not load models from ${localUri}, trying CDN fallback:`, localErr);
       try {
         await Promise.all([
           faceapi.nets.tinyFaceDetector.loadFromUri(cdnUri),

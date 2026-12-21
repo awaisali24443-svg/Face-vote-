@@ -459,7 +459,7 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
 
             // Auto-trigger verification after steady face presence
             if (
-              consecutiveFaceFramesRef.current > 18 &&
+              consecutiveFaceFramesRef.current > 45 &&
               !autoScanTriggeredRef.current &&
               !isLivenessActiveRef.current &&
               statusRef.current === 'position_face'
@@ -547,7 +547,13 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
     return (
       <CastVoteKiosk
         onStartCastVote={() => {
-          if (rollCounts && rollCounts.approved === 0) {
+          if (!rollCounts) {
+            // Roll counts not loaded yet: do not open a camera that may
+            // have nobody to match. Wait for /api/config, then tap again.
+            cyberSound.playClick();
+            return;
+          }
+          if (rollCounts.approved === 0) {
             cyberSound.playClick();
             setShowNoVoters(true);
             return;

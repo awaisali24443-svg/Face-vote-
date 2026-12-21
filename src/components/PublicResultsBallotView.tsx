@@ -153,6 +153,7 @@ export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = (
               fetchResults(true);
             }}
             disabled={isRefreshing}
+            aria-label={isUrdu ? 'تازہ کریں' : 'Refresh results'}
             className={`px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-2xl border flex items-center space-x-2 font-bold text-xs sm:text-sm transition cursor-pointer shadow-sm ${
               isLight
                 ? 'bg-blue-50 hover:bg-blue-100 border-blue-300 text-blue-900'
@@ -242,9 +243,9 @@ export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = (
                     </div>
 
                     {/* Candidate Name */}
-                    <div className="flex-1 truncate">
+                    <div className="flex-1 min-w-0">
                       <h3
-                        className={`text-lg sm:text-xl font-black tracking-tight leading-snug truncate ${
+                        className={`text-base sm:text-xl font-black tracking-tight leading-snug break-words ${
                           isLight ? 'text-blue-950' : 'text-white'
                         }`}
                       >
@@ -339,8 +340,8 @@ export const PublicResultsBallotView: React.FC<PublicResultsBallotViewProps> = (
         totalVotes={results?.totalVotesCast || 0}
         totalRegisteredVoters={results?.totalRegistered || 0}
         constituency={results?.constituency || ''}
-        district={results?.constituency || '—'}
-        pollingStationsCount={1}
+        district={'—'}
+        pollingStationsCount={0}
       />
     </div>
   );
